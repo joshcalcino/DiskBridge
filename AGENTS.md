@@ -1,5 +1,15 @@
 # AGENTS.md
 
+## Mandatory Directory Organization
+
+- Never include a date in a directory name. Use stable names that describe
+  the contents or purpose. This applies to local, cluster, and temporary
+  directories, including directories created by scripts.
+- Keep each dataset together in one canonical directory. Have downloads,
+  reductions, and plots use that location consistently. Reuse it for reruns.
+  Do not scatter related data across parallel trees or store figure inputs
+  in status or log directories.
+
 ## Mandatory Cluster Rules
 
 The user has repeatedly prohibited old OzSTAR access and replacement Python

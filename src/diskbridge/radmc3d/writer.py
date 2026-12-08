@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from diskbridge.model.core import Model
 
 from diskbridge._logging import logger
+from diskbridge._stellar import accretion_hotspot
 from diskbridge._units import Quantity, units
 from diskbridge._constants import (
     C_LIGHT as C_CGS,
@@ -33,10 +34,6 @@ from .opacities import write_dust_opacity
 from diskbridge.model.utils import transpose_to_axis_order
 from diskbridge.model.microturbulence import MICROTURBULENCE_FIELD, ensure_microturbulence_field
 from diskbridge.utils import sha256_radmc3d_vector_binp
-
-# Physical constants from config
-G_CGS = units('G')
-SIGMA_SB = units('sigma_SB')
 
 # db-keywords: radmc3d
 # db-role: canonical
@@ -367,10 +364,12 @@ class RadWriter:
         self,
         output_dir: str | Path = '.',
     ) -> None:
-        """Write stars.inp file for stellar radiation source.
-        
-        Args:
-            output_dir: Directory to write the file
+        """Write the photosphere and optional accretion hotspot to ``stars.inp``.
+
+        Parameters
+        ----------
+        output_dir : str or pathlib.Path
+            Directory in which to write the input file.
         """
         base_dir = Path(output_dir)
         output_dir = self._get_output_dir(base_dir, 'star')
@@ -393,21 +392,10 @@ class RadWriter:
         stars = []
         stars.append({'R_cm': rstar_cgs, 'M_g': mstar_cgs, 'T_K': tstar_K})
 
-        mdot_msun_per_yr = getattr(self.params, 'mdot', 0.0)
-        if mdot_msun_per_yr > 0.0:
-            f_fill = getattr(self.params, 'accretion_fill_factor', 0.01)
-            f_fill = max(min(f_fill, 1.0), 1e-6)
-            # Convert constants to CGS
-            g_cgs = G_CGS.to_base_units().magnitude
-            sigma_cgs = SIGMA_SB.to_base_units().magnitude
-            m_sun_g = units('solar_mass').to('g').magnitude
-            # Compute accretion luminosity
-            mdot_cgs = mdot_msun_per_yr * m_sun_g / (365.25 * 24.0 * 3600.0)
-            Lacc_cgs = g_cgs * mstar_cgs * mdot_cgs / rstar_cgs
-            r_acc_cgs = (f_fill ** 0.5) * rstar_cgs
-            Tacc_K = (Lacc_cgs / (4.0 * np.pi * sigma_cgs * r_acc_cgs * r_acc_cgs)) ** 0.25
-            if Tacc_K > 0.0:
-                stars.append({'R_cm': r_acc_cgs, 'M_g': mstar_cgs, 'T_K': Tacc_K})
+        hotspot = accretion_hotspot(self.params)
+        if hotspot is not None:
+            hotspot_radius, hotspot_temperature = hotspot
+            stars.append({'R_cm': hotspot_radius, 'M_g': mstar_cgs, 'T_K': hotspot_temperature})
 
         with open(filepath, 'w') as f:
             f.write('2\n')

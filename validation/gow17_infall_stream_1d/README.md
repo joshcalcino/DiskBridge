@@ -77,6 +77,7 @@ The stellar radiation source is defined by:
 - `rstar_rsun`: the stellar radius
 - `mdot_msun_yr`: the accretion rate
 - `accretion_fill_factor`: the fractional stellar surface area covered by the hotspot
+- `accretion_start_radius_rstar`: the launch radius in stellar radii, with `None` selecting the large-radius limit
 
 The run script supports two radiation modes:
 
@@ -104,7 +105,7 @@ and then treats the stellar photosphere as a blackbody at temperature `T_star = 
 
 If `mdot_msun_yr > 0`, the code also computes an accretion luminosity
 
-`L_acc = G M_star mdot / R_star`
+`L_acc = (G M_star mdot / R_star) (1 - R_star / R_start)`
 
 assigns it to a hotspot with radius
 

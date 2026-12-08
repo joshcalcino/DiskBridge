@@ -72,11 +72,9 @@ from diskbridge._constants import (
     H_PLANCK,
     C_LIGHT,
     K_B,
-    SIGMA_SB,
-    G_GRAV,
-    SOLAR_MASS,
     U_DRAINE,
 )
+from diskbridge._stellar import accretion_hotspot
 from diskbridge.chemistry.shielding.healpix_columns import (
     _as_f64,
     _prepare_healpix_geometry,
@@ -385,23 +383,17 @@ def compute_star_uv_luminosity(
 
     L_uv = planck_band_luminosity(rstar_cm, teff_K, lam_min_cm, lam_max_cm)
 
-    mdot_msun_per_yr = float(getattr(params, "mdot", 0.0))
-    if mdot_msun_per_yr > 0.0:
-        f_fill = float(getattr(params, "accretion_fill_factor", 0.01))
-        f_fill = max(min(f_fill, 1.0), 1e-6)
-        mstar_g = float(params.mstar.to("g").magnitude)
-        mdot_cgs = mdot_msun_per_yr * SOLAR_MASS / (365.25 * 24.0 * 3600.0)
-        Lacc_cgs = G_GRAV * mstar_g * mdot_cgs / rstar_cm
-        r_acc_cm = (f_fill**0.5) * rstar_cm
-        Tacc_K = (Lacc_cgs / (4.0 * np.pi * SIGMA_SB * r_acc_cm**2)) ** 0.25
-        if Tacc_K > 0.0:
-            L_uv += planck_band_luminosity(r_acc_cm, Tacc_K, lam_min_cm, lam_max_cm)
-            logger.debug(
-                "Accretion hotspot: T_acc=%.0f K, r_acc=%.3e cm, L_uv_acc=%.3e erg/s",
-                Tacc_K,
-                r_acc_cm,
-                planck_band_luminosity(r_acc_cm, Tacc_K, lam_min_cm, lam_max_cm),
-            )
+    hotspot = accretion_hotspot(params)
+    if hotspot is not None:
+        hotspot_radius, hotspot_temperature = hotspot
+        hotspot_uv = planck_band_luminosity(hotspot_radius, hotspot_temperature, lam_min_cm, lam_max_cm)
+        L_uv += hotspot_uv
+        logger.debug(
+            "Accretion hotspot: T_acc=%.0f K, r_acc=%.3e cm, L_uv_acc=%.3e erg/s",
+            hotspot_temperature,
+            hotspot_radius,
+            hotspot_uv,
+        )
 
     logger.info("Star UV luminosity (%.4g-%.4g cm): %.3e erg/s", lam_min_cm, lam_max_cm, L_uv)
     return L_uv
@@ -442,17 +434,10 @@ def compute_star_uv_source_strength(
     teff_K = float(params.teff.to("K").magnitude)
     L_uv = planck_band_photon_luminosity(rstar_cm, teff_K, lam_min_cm, lam_max_cm)
 
-    mdot_msun_per_yr = float(getattr(params, "mdot", 0.0))
-    if mdot_msun_per_yr > 0.0:
-        f_fill = float(getattr(params, "accretion_fill_factor", 0.01))
-        f_fill = max(min(f_fill, 1.0), 1e-6)
-        mstar_g = float(params.mstar.to("g").magnitude)
-        mdot_cgs = mdot_msun_per_yr * SOLAR_MASS / (365.25 * 24.0 * 3600.0)
-        Lacc_cgs = G_GRAV * mstar_g * mdot_cgs / rstar_cm
-        r_acc_cm = (f_fill**0.5) * rstar_cm
-        Tacc_K = (Lacc_cgs / (4.0 * np.pi * SIGMA_SB * r_acc_cm**2)) ** 0.25
-        if Tacc_K > 0.0:
-            L_uv += planck_band_photon_luminosity(r_acc_cm, Tacc_K, lam_min_cm, lam_max_cm)
+    hotspot = accretion_hotspot(params)
+    if hotspot is not None:
+        hotspot_radius, hotspot_temperature = hotspot
+        L_uv += planck_band_photon_luminosity(hotspot_radius, hotspot_temperature, lam_min_cm, lam_max_cm)
 
     logger.info(
         "Star UV photon luminosity (%.4g-%.4g cm): %.3e photons/s",

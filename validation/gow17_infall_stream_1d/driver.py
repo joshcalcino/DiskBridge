@@ -104,6 +104,7 @@ class InfallStream1DConfig:
     teff_K: float = 8000.0
     mdot_msun_yr: float = 0.0
     accretion_fill_factor: float = 0.01
+    accretion_start_radius_rstar: float | None = None
 
     uv_lam_min_cm: float = 9.12e-6
     uv_lam_max_cm: float = 2.067e-5
@@ -292,6 +293,7 @@ def _star_uv_luminosity(cfg: InfallStream1DConfig) -> float:
         mdot=float(cfg.mdot_msun_yr),
         mstar=Quantity(float(cfg.mstar_msun) * float(SOLAR_MASS), "g"),
         accretion_fill_factor=float(cfg.accretion_fill_factor),
+        accretion_start_radius_rstar=cfg.accretion_start_radius_rstar,
     )
     return float(
         compute_star_uv_luminosity(
@@ -323,6 +325,7 @@ def _star_uv_product_sources(cfg: InfallStream1DConfig) -> dict[str, float]:
         mdot=float(cfg.mdot_msun_yr),
         mstar=Quantity(float(cfg.mstar_msun) * float(SOLAR_MASS), "g"),
         accretion_fill_factor=float(cfg.accretion_fill_factor),
+        accretion_start_radius_rstar=cfg.accretion_start_radius_rstar,
     )
 
     out: dict[str, float] = {

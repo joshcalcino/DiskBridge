@@ -8,6 +8,16 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Added
 
+- `accretion_start_radius_rstar` sets the hotspot luminosity correction for a
+  finite accretion launch radius in radiative transfer and chemistry.
+
+- `Model.set_mask_from_joos_disk` accepts zero Gaussian widths in
+  `kinematic_smoothing_bins` to skip velocity smoothing along those axes.
+
+- `DustOpacity.orientation_average` combines crystal-axis absorption/scattering
+  cross sections and full scattering matrices into one physical grain species,
+  with explicit weights and optical-data provenance.
+
 - Conservative finite-time radial dust surface-density transport helpers with
   pressure drift, turbulent diffusion, absorbing inner outflow, an open outer
   diffusion boundary with no imposed inflow, explicit mass-loss diagnostics,
@@ -43,6 +53,9 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 - Expanded `docs/refs.bib` with 21 ADS-verified literature references covering the documented physics.
 
 ### Changed
+
+- The H2-formation ISM reference area sums all complementary ISM dust
+  components using their individual grain densities and size distributions.
 
 - Settled dust densities are spherical-cell volume averages of each grain's
   Gaussian profile, with the physical scale height and cell-wise mask retained.
@@ -123,6 +136,10 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 - Brought the public `diskbridge.chemistry.shielding` docstrings (HEALPix and 1-D shielding, the Draine & Bertoldi H2 function, and the Visser table loader) to the NumPy-style + References standard.
 
 ### Fixed
+
+- External optical-constant inputs are staged with a numeric header and rows
+  for optool, including sources with blank-separated or interior comments.
+  Original optical values and source-file checksums are preserved.
 
 - Visser CO shielding reference tables ship with the package and load offline
   by default, including on compute nodes without network access.

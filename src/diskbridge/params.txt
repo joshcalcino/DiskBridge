@@ -34,6 +34,7 @@ amax             = 0.25        # max grain size in micron
 pindex           = 3.5         # slope of the power law size distribution
 dust_to_gas_ratio = 1e-2      # dust to gas ratio
 nbins            = 10         # number of dust bins in the distribution
+grain_density    = None       # optional grain bulk density in g/cm^3
 disk_dust_mode   = proportional # disk dust mode: proportional|settling
 disk_dust_settling_alpha = 1e-2 # settling alpha used when disk_dust_mode=settling
 
@@ -83,6 +84,7 @@ mstar       = 1.0                  # Mass of the star in solar masses
 
 mdot             = 0.0
 accretion_fill_factor = 0.05
+accretion_start_radius_rstar = None  # R_start / R_star (>1), or None for the large-radius limit
 
 # RADMC 
 secondorder      = F

@@ -130,6 +130,30 @@ def test_axis_density_is_explicit(rotating_model):
         rotating_model.set_mask_from_joos_disk(r_max_for_axis=Quantity(2.0, "cm"))
 
 
+def test_zero_smoothing_widths_preserve_local_inflow(rotating_model):
+    """A cell with supersonic inflow retains its local score at zero width."""
+    model = rotating_model
+    radial_velocity = np.full(model.mesh.shape, -0.01)
+    surface_cell = (0, 0, 0)
+    radial_velocity[surface_cell] = -0.12
+    model.gas_register(
+        "vr", Field("vr", Quantity(radial_velocity, "cm/s"), model.mesh.axis_names()),
+    )
+    kwargs = {
+        "rho_core_min": Quantity(1e-25, "g/cm^3"),
+        "r_max_for_axis": Quantity(2.0, "cm"),
+    }
+
+    model.set_mask_from_joos_disk(**kwargs)
+    assert model.gas["disk_weight"].data.magnitude[surface_cell] > 0.5
+
+    model.set_mask_from_joos_disk(**kwargs, kinematic_smoothing_bins=(0.0, 0.0, 0.0))
+    weight = model.gas["disk_weight"]
+    assert weight.data.magnitude[surface_cell] < 0.5
+    assert weight.data.magnitude[0, 1, 0] > 0.5
+    assert weight.attrs["kinematic_smoothing_bins"] == (0.0, 0.0, 0.0)
+
+
 def test_connected_mask_produces_fractional_weight_on_tiny_model():
     model = Model()
     model.mesh = Mesh.spherical(

@@ -94,6 +94,7 @@ _MCTHERM_PARAM_KEYS = (
     'mstar',
     'mdot',
     'accretion_fill_factor',
+    'accretion_start_radius_rstar',
     'secondorder',
     'external_uv',
     'external_uv_chi',

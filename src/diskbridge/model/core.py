@@ -343,7 +343,7 @@ class Model:
         soft_delta: Union[float, Mapping[str, float]] = 0.20,
         kinematic_smoothing_bins: Tuple[float, float, float] = (2.0, 1.0, 2.0),
     ) -> SubModel:
-        """Construct the smoothed disk weight with saturating connectivity gates.
+        """Construct the disk weight with saturating connectivity gates.
 
         Parameters
         ----------
@@ -351,6 +351,9 @@ class Model:
             Independent density threshold for estimating the disk axis.
         r_max_for_axis : Quantity
             Finite aperture for estimating the disk axis.
+        kinematic_smoothing_bins : tuple of float, optional
+            Gaussian widths in native ``(r, theta, phi)`` cells. Use
+            ``(0, 0, 0)`` to evaluate the raw disk-frame velocities.
 
         Returns
         -------

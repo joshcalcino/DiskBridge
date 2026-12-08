@@ -108,6 +108,7 @@ class Params:
 
     mdot: float
     accretion_fill_factor: float
+    accretion_start_radius_rstar: Optional[float]
 
     # radmc
     secondorder: bool
@@ -284,6 +285,10 @@ def _parse_value(raw: str, target_type, param_name: str = ''):
                     return _parse_scalar(raw, scalar_type, param_name)
                 # Fallback
                 return raw
+
+        if len(args) == 2 and type(None) in args:
+            scalar_type = next(t for t in args if t is not type(None))
+            return _parse_scalar(raw, scalar_type, param_name)
 
     # List[T]
     if origin is list:

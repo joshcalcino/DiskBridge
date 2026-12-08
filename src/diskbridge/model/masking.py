@@ -351,10 +351,12 @@ def _smooth_disk_frame_kinematics(
     disk_frame: DiskFrameData,
     smoothing_bins: Tuple[float, float, float],
 ) -> DiskFrameData:
-    """Return density-weighted bulk velocities smoothed on the native mesh."""
+    """Apply density-weighted Gaussian smoothing on axes with positive widths."""
     sigma = np.asarray(smoothing_bins, dtype=float)
-    if sigma.shape != (3,) or np.any(~np.isfinite(sigma)) or np.any(sigma <= 0.0):
-        raise ValueError("kinematic_smoothing_bins must contain three positive values")
+    if sigma.shape != (3,) or np.any(~np.isfinite(sigma)) or np.any(sigma < 0.0):
+        raise ValueError("kinematic_smoothing_bins must contain three finite, nonnegative values")
+    if np.all(sigma == 0.0):
+        return disk_frame
 
     rho_values = np.asarray(rho.to_base_units().magnitude, dtype=float)
     smooth_rho = gaussian_filter(
@@ -699,12 +701,12 @@ def set_mask_from_joos_disk(
     soft_delta: Union[float, Mapping[str, float]] = 0.20,
     kinematic_smoothing_bins: Tuple[float, float, float] = (2.0, 1.0, 2.0),
 ) -> "SubModel":
-    """Construct the smoothed Joos-style disk weight with saturating connectivity.
+    """Construct the Joos-style disk weight with saturating connectivity.
 
-    Density-weighted smoothed velocities define the local poloidal-motion and
-    rotational-support scores. Radial, vertical and annular support gates cap
-    their minimum. The function registers ``disk_weight`` and its boolean
-    selection ``disk_mask`` at weight 0.5.
+    Disk-frame velocities define the local poloidal-motion and rotational-support
+    scores, with optional density-weighted smoothing. Radial, vertical and
+    annular support gates cap their minimum. The function registers
+    ``disk_weight`` and its boolean selection ``disk_mask`` at weight 0.5.
 
     Parameters
     ----------
@@ -730,7 +732,8 @@ def set_mask_from_joos_disk(
         ``"rot"`` and ``"default"``.
     kinematic_smoothing_bins : tuple of float, optional
         Density-weighted Gaussian velocity smoothing sigma in native
-        ``(r, theta, phi)`` cells.
+        ``(r, theta, phi)`` cells. A zero width skips smoothing along that
+        axis. Use ``(0, 0, 0)`` to evaluate the raw disk-frame velocities.
 
     Returns
     -------

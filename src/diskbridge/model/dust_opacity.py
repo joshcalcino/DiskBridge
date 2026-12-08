@@ -82,7 +82,9 @@ class DustOpacity:
     ----------
     material : str, pathlib.Path, or mapping of str to float
         Registered DiskBridge species, optool material key, external optical-
-        constants path, or a mixture with material mass fractions.
+        constants path, or a mixture with material mass fractions. With
+        ``orientation_average=True``, a mapping instead supplies optical-axis
+        files and their random-orientation weights.
     method : {'mie', 'dhs'}, optional
         Compact spheres or a distribution of hollow spheres; defaults to Mie.
     fmax : float, optional
@@ -104,6 +106,13 @@ class DustOpacity:
         output uses optool's default 180 angular intervals.
     chop_angle : float, optional
         Forward-scattering cap in degrees in optool's convention, by default 1.
+    orientation_average : bool, optional
+        Average the cross sections and scattering matrices of two optical-axis
+        files, rather than mixing their refractive indices. ``material`` must
+        map the parallel and perpendicular files to weights 1/3 and 2/3.
+        Both files must specify the same density. This random-orientation
+        approximation requires compact Mie spheres and retains one physical
+        grain population and equilibrium temperature. By default False.
     """
 
     material: str | Path | Mapping[str, float]
@@ -115,6 +124,7 @@ class DustOpacity:
     size_samples: int = 20
     n_angles: int = 180
     chop_angle: float = 1.0
+    orientation_average: bool = False
 
     def __post_init__(self):
         if self.method not in {"mie", "dhs"}:
@@ -155,6 +165,15 @@ class DustOpacity:
             raise ValueError("material must be a species, optical-constants path, or mass-fraction mapping")
         elif isinstance(self.material, Path):
             object.__setattr__(self, "material", self.material.expanduser().resolve())
+        if not isinstance(self.orientation_average, bool):
+            raise TypeError("orientation_average must be a bool")
+        if self.orientation_average:
+            if (not isinstance(self.material, Mapping) or len(self.material) != 2
+                    or not np.allclose(sorted(self.material.values()), [1 / 3, 2 / 3],
+                                       rtol=1e-12, atol=0)):
+                raise ValueError("orientation_average requires two optical-axis files weighted 1/3 and 2/3")
+            if self.method != "mie" or self.porosity != 0:
+                raise ValueError("orientation_average requires compact Mie spheres")
         if self.density is not None:
             if not isinstance(self.density, Quantity):
                 raise TypeError("density must be a Pint quantity")
@@ -169,7 +188,8 @@ class DustOpacity:
     @property
     def species_name(self) -> str:
         """Return a stable safe basename identifying the complete specification."""
-        label = "mixture" if isinstance(self.material, Mapping) else Path(str(self.material)).stem
+        label = ("oriented" if self.orientation_average else
+                 "mixture" if isinstance(self.material, Mapping) else Path(str(self.material)).stem)
         label = (re.sub(r"[^A-Za-z0-9_]", "_", label).strip("_") or "dust")[:28]
         digest = hashlib.sha256(json.dumps(self.to_dict(), sort_keys=True).encode()).hexdigest()[:10]
         return f"{label}_{digest}"
@@ -183,12 +203,15 @@ class DustOpacity:
             JSON-compatible settings, with optional density stored as a
             value/unit record in g/cm3.
         """
-        return dict(material=dict(self.material) if isinstance(self.material, Mapping) else str(self.material),
-                    method=self.method, fmax=self.fmax, porosity=self.porosity,
-                    density=None if self.density is None else {
-                        "value": float(self.density.to("g/cm^3").magnitude), "unit": "g/cm^3"},
-                    size_width=float(self.size_width), size_samples=int(self.size_samples),
-                    n_angles=int(self.n_angles), chop_angle=self.chop_angle)
+        settings = dict(material=dict(self.material) if isinstance(self.material, Mapping) else str(self.material),
+                        method=self.method, fmax=self.fmax, porosity=self.porosity,
+                        density=None if self.density is None else {
+                            "value": float(self.density.to("g/cm^3").magnitude), "unit": "g/cm^3"},
+                        size_width=float(self.size_width), size_samples=int(self.size_samples),
+                        n_angles=int(self.n_angles), chop_angle=self.chop_angle)
+        if self.orientation_average:
+            settings["orientation_average"] = True
+        return settings
 
     @classmethod
     def from_dict(cls, settings: Mapping) -> "DustOpacity":
@@ -242,6 +265,11 @@ class DustOpacity:
                 if self.density is not None:
                     raise ValueError("density override is supported for a single external material")
                 arguments += ["-c", text, repr(fraction)]
+        if self.orientation_average:
+            if len(files) != 2 or len(densities) != 2:
+                raise ValueError("orientation_average requires two optical-constants files with density metadata")
+            if not np.isclose(densities[0][1], densities[1][1], rtol=1e-12, atol=0):
+                raise ValueError("Optical axes must have the same material density")
         bulk = None if len(densities) != len(entries) else (1 - self.porosity) / sum(f / rho for f, rho in densities)
         return arguments, bulk, files
 

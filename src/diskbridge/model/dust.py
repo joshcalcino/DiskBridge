@@ -1147,7 +1147,23 @@ class Dust(SubModel):
         )
 
     def h2_formation_reference_area_per_H(self) -> Quantity:
-        """ISM-reference projected ordinary-grain area per H."""
+        """Return the full-ISM projected ordinary-grain area per H nucleus.
+
+        Returns
+        -------
+        Quantity
+            Projected grain area in cm2 per H nucleus, summed over all
+            components complementary to ``disk_mask`` or ``disk_weight``.
+            A single global component is its own reference.
+
+        Notes
+        -----
+        Each physical bin contributes ``3*epsilon*f*mu_H*m_H/(4*a*rho_s)``,
+        with its component dust-to-gas ratio ``epsilon``, bin mass fraction
+        ``f``, radius ``a`` and bulk grain density ``rho_s``. The reference
+        describes the complete ISM mixture, so its spatial masks are not
+        applied. Local chemistry uses the actual masked bin densities.
+        """
         if not self._components:
             raise RuntimeError("No dust components available")
 
@@ -1157,30 +1173,29 @@ class Dust(SubModel):
             if attrs.get("complement_of") in {"disk_mask", "disk_weight"}:
                 candidates.append(comp)
 
-        if len(candidates) == 1:
-            comp = candidates[0]
-        elif len(candidates) == 0 and len(self._components) == 1:
-            comp = self._components[0]
-        else:
+        if not candidates and len(self._components) == 1:
+            candidates = self._components
+        elif not candidates:
             raise RuntimeError(
-                "Cannot identify a unique ISM dust reference component for H2 formation"
+                "Cannot identify ISM dust reference components for H2 formation"
             )
 
         mu_H = 1.4
         m_H_g = float(m_H.to("g").magnitude)
         sigma = 0.0
-        for i in range(comp.distribution.nbin):
-            a_i = float(comp.distribution.bin_centers[i].to("cm").magnitude)
+        for comp in candidates:
             rho_s = float(comp.grain_density.to("g/cm^3").magnitude)
-            f_i = float(comp.distribution.mass_fractions[i])
-            sigma += (
-                3.0
-                * float(comp.dust_to_gas_ratio)
-                * f_i
-                * mu_H
-                * m_H_g
-                / (4.0 * a_i * rho_s)
-            )
+            for i in range(comp.distribution.nbin):
+                a_i = float(comp.distribution.bin_centers[i].to("cm").magnitude)
+                f_i = float(comp.distribution.mass_fractions[i])
+                sigma += (
+                    3.0
+                    * float(comp.dust_to_gas_ratio)
+                    * f_i
+                    * mu_H
+                    * m_H_g
+                    / (4.0 * a_i * rho_s)
+                )
         if not np.isfinite(sigma) or sigma <= 0.0:
             raise RuntimeError("Invalid ISM H2 formation surface reference")
         return Quantity(sigma, "cm^2")

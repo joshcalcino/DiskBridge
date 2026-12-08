@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -20,19 +21,104 @@ from diskbridge.model.dust_opacity import DustOpacity, _run_optool, resolve_opto
 
 
 def _density_material_file(source: Path, destination: Path, density: float) -> Path:
-    """Set only a private optical-input density header, preserving every n,k row."""
-    lines = source.read_text().splitlines()
-    first = next(i for i, line in enumerate(lines)
-                 if line.strip() and not line.lstrip().startswith(("#", "!", "*")))
+    """Stage a numeric-only optical input, preserving every n,k data row."""
+    # Optool skips only a contiguous leading comment block; a blank followed
+    # by another comment block makes its numeric reader fail. Source files
+    # remain unchanged, while private inputs contain just the header and data.
+    lines = [line for line in source.read_text().splitlines()
+             if line.strip() and not line.lstrip().startswith(("#", "!", "*"))]
     # A native porous blend may round its density to zero. Its two-column
     # count/density line is still a header and is replaced with model density.
-    has_header = len(lines[first].split()) == 2
-    data_start = first + int(has_header)
-    count = sum(bool(line.strip()) and not line.lstrip().startswith(("#", "!", "*"))
-                for line in lines[data_start:])
-    content = lines[:first] + [f"{count} {density:.17g}"] + lines[data_start:]
+    has_header = len(lines[0].split()) == 2
+    data = lines[int(has_header):]
+    content = [f"{len(data)} {density:.17g}"] + data
     destination.write_text("\n".join(content) + "\n")
     return destination
+
+
+def _write_orientation_average(
+    opacity, grain_size, wavelengths, directory, *, species_name,
+    scattering_mode, threads, executable, opacity_dir, bulk_density,
+):
+    """Combine optical-axis cross sections without creating thermal species."""
+    prefix = "dustkapscatmat" if scattering_mode >= 3 else "dustkappa"
+    output = directory / f"{prefix}_{species_name}.inp"
+    table, angles, matrix = None, None, None
+    provenance, logs = [], []
+    with tempfile.TemporaryDirectory(prefix="diskbridge_orientation_", dir=directory) as temporary:
+        work = Path(temporary)
+        for index, (material, weight) in enumerate(opacity.material.items()):
+            axis = replace(opacity, material=Path(material), orientation_average=False)
+            axis_dir = work / f"axis_{index}"
+            name = f"axis_{index}"
+            label = f"Optical axis {material}, weight {weight:.17g}\n"
+            try:
+                native = write_dust_opacity(
+                    axis, grain_size, wavelengths, axis_dir, species_name=name,
+                    scattering_mode=scattering_mode, threads=threads,
+                    executable=executable, opacity_dir=opacity_dir,
+                    bulk_density=bulk_density,
+                )
+            except Exception:
+                axis_log = axis_dir / f"optool_{name}.log"
+                logs.append(label + (axis_log.read_text() if axis_log.exists() else ""))
+                (directory / f"optool_{species_name}.log").write_text("\n".join(logs))
+                raise
+            provenance.append(json.loads((axis_dir / f"optool_{name}.json").read_text()))
+            logs.append(label + (axis_dir / f"optool_{name}.log").read_text())
+            rows = [line.strip() for line in native.read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith(("#", "!", "*"))]
+            nlam = int(rows[1])
+            start = 3 if scattering_mode >= 3 else 2
+            current = np.array([list(map(float, row.split())) for row in rows[start:start + nlam]])
+            if current.shape != (nlam, 4) or not np.all(np.isfinite(current)):
+                raise RuntimeError(f"Invalid optical-axis opacity table: {native}")
+            if table is None:
+                table = np.zeros_like(current)
+                table[:, 0] = current[:, 0]
+            elif not np.array_equal(table[:, 0], current[:, 0]):
+                raise RuntimeError("Optical-axis opacity wavelengths differ")
+            table[:, 1:3] += weight * current[:, 1:3]
+            table[:, 3] += weight * current[:, 2] * current[:, 3]
+            if scattering_mode >= 3:
+                nang = int(rows[2])
+                current_angles = np.array(list(map(float, rows[start + nlam:start + nlam + nang])))
+                current_matrix = np.array([list(map(float, row.split()))
+                                           for row in rows[start + nlam + nang:]])
+                if current_matrix.shape != (nlam * nang, 6) or not np.all(np.isfinite(current_matrix)):
+                    raise RuntimeError(f"Invalid optical-axis scattering matrix: {native}")
+                if angles is None:
+                    angles, matrix = current_angles, np.zeros_like(current_matrix)
+                elif not np.array_equal(angles, current_angles):
+                    raise RuntimeError("Optical-axis scattering angles differ")
+                # RADMC Z_ij are dimensional (cm2/g/sr), already normalized
+                # to each axis's ksca. Average them directly, not by ksca again.
+                matrix += weight * current_matrix
+        table[:, 3] = np.divide(table[:, 3], table[:, 2],
+                                out=np.zeros_like(table[:, 3]), where=table[:, 2] > 0)
+        candidate = work / output.name
+        with candidate.open("w") as stream:
+            stream.write("# Random optical-axis cross-section average (1/3, 2/3)\n")
+            stream.write(f"1\n{len(table)}\n{len(angles)}\n" if angles is not None else f"3\n{len(table)}\n")
+            np.savetxt(stream, table, fmt="%.17g")
+            if angles is not None:
+                np.savetxt(stream, angles, fmt="%.17g")
+                np.savetxt(stream, matrix, fmt="%.17g")
+        candidate.replace(output)
+    combined = dict(provenance[0])
+    combined.pop("command")
+    combined.update(
+        opacity=opacity.to_dict(),
+        commands=[record["command"] for record in provenance],
+        optical_constants=[entry for record in provenance for entry in record["optical_constants"]],
+        orientation_average={"weights": list(opacity.material.values()),
+                             "axes": provenance},
+    )
+    (directory / f"optool_{species_name}.json").write_text(json.dumps(combined, indent=2) + "\n")
+    (directory / f"optool_{species_name}.log").write_text("\n".join(logs))
+    opposite = "dustkappa" if scattering_mode >= 3 else "dustkapscatmat"
+    (directory / f"{opposite}_{species_name}.inp").unlink(missing_ok=True)
+    return output
 
 
 def write_dust_opacity(
@@ -83,9 +169,12 @@ def write_dust_opacity(
     Notes
     -----
     Per-mass Gaussian opacity weights map to grain-number weights proportional
-    to weight/radius**3. Optool owns scattering, angular conversion and native
-    table serialization. Scalar output uses optool's 180-angle default;
+    to weight/radius**3. Optool owns each material's scattering and angular
+    conversion. Scalar output uses optool's 180-angle default;
     DustOpacity.n_angles controls full-matrix output only.
+    Optical-axis averaging combines absorption and scattering cross sections,
+    scattering-weighted asymmetries and dimensional RADMC scattering matrices
+    into one species, without averaging refractive indices or temperatures.
     """
     if not isinstance(opacity, DustOpacity):
         raise TypeError("opacity must be a DustOpacity specification")
@@ -117,6 +206,13 @@ def write_dust_opacity(
     material, resolved_density, material_files = opacity._material_arguments(opacity_dir)
     directory = Path(output_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    if opacity.orientation_average:
+        return _write_orientation_average(
+            opacity, grain_size, wavelengths, directory, species_name=species_name,
+            scattering_mode=scattering_mode, threads=threads, executable=binary,
+            opacity_dir=opacity_dir,
+            bulk_density=Quantity(resolved_density if bulk_density is None else bulk_density, "g/cm^3"),
+        )
     prefix = "dustkapscatmat" if scattering_mode >= 3 else "dustkappa"
     output = directory / f"{prefix}_{species_name}.inp"
     log_path = directory / f"optool_{species_name}.log"
