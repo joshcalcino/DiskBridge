@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from diskbridge.model.core import Model
 
 from diskbridge._logging import logger
-from diskbridge._stellar import accretion_hotspot
 from diskbridge._units import Quantity, units
 from diskbridge._constants import (
     C_LIGHT as C_CGS,
@@ -33,6 +32,7 @@ import diskbridge
 from .opacities import write_dust_opacity
 from diskbridge.model.utils import transpose_to_axis_order
 from diskbridge.model.microturbulence import MICROTURBULENCE_FIELD, ensure_microturbulence_field
+from diskbridge.model.stellar import accretion_hotspot
 from diskbridge.utils import sha256_radmc3d_vector_binp
 
 # db-keywords: radmc3d

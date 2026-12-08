@@ -74,7 +74,6 @@ from diskbridge._constants import (
     K_B,
     U_DRAINE,
 )
-from diskbridge._stellar import accretion_hotspot
 from diskbridge.chemistry.shielding.healpix_columns import (
     _as_f64,
     _prepare_healpix_geometry,
@@ -83,6 +82,7 @@ from diskbridge.chemistry.shielding.healpix_utils import (
     integrate_rays_multi,
     integrate_starward_rays_multi,
 )
+from diskbridge.model.stellar import accretion_hotspot
 
 
 DEFAULT_W_RAYS_MEMORY_BUDGET_GIB = 64.0

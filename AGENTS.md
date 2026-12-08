@@ -16,6 +16,13 @@ The user has repeatedly prohibited old OzSTAR access and replacement Python
 environments. These rules cover diagnosis, transfers, builds, tests,
 preflights, and production; stale scripts and project notes are not exceptions.
 
+- NEVER update DiskBridge project files on a cluster. Only the user updates
+  the cluster checkout and deployed copies of DiskBridge code, scripts, and
+  configuration. Do not edit, patch, copy, sync, or generate project files
+  there, or run Git commands that alter the cluster checkout. Prepare changes
+  locally and tell the user which files need to be deployed. Use the files
+  already deployed by the user for cluster jobs, and keep job outputs and logs
+  outside the checkout.
 - NEVER connect to `ozstar.swin.edu.au`, including SSH, SCP, SFTP, rsync,
   tunnels, aliases, IP addresses, or jump-host access. Read-only connections
   are also prohibited. Use only `jcalcino@nt.swin.edu.au` for cluster login.
@@ -29,8 +36,9 @@ preflights, and production; stale scripts and project notes are not exceptions.
   a different module, direct Python binary, or replacement environment.
 - Editable installs rebuild native extensions in the shared source checkout.
   They can affect the existing production environment even when invoked from
-  a different environment. Before an authorized rebuild, identify the binary
-  and all consumers. Test `diskbridge.chemistry.models.gow17._gow17` directly and run a tiny
+  a different environment. Only the user may perform rebuilds that write into
+  the cluster checkout. Before a rebuild, identify the binary and all
+  consumers. Test `diskbridge.chemistry.models.gow17._gow17` directly and run a tiny
   chemistry solve on the intended NT compute architecture before production
   submission; `import diskbridge` alone does not test the chemistry binary.
 - Correct forbidden endpoints in scripts before using them. Never reproduce
