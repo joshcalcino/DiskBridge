@@ -39,7 +39,7 @@ def main() -> int:
         dest="n_steps_list",
         type=int,
         nargs="+",
-        default=500,
+        default=(InfallStream1DConfig.n_steps,),
         help="List of recorded output/history step counts to sweep.",
     )
     parser.add_argument(

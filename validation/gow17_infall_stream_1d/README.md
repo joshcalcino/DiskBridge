@@ -13,23 +13,24 @@ This setup is a lightweight validation and exploration problem for the Gong et a
 
 ## What The Model Does
 
-The implementation lives in [driver.py](./driver.py) and is launched from [run.py](./run.py).
+The shared implementation lives in [driver.py](./driver.py). The paper launcher
+[run_bondi_all_stars.py](./run_bondi_all_stars.py) selects the same stellar
+sources as the three-dimensional Bondi models.
 
-The entrypoint does not allow an arbitrary stellar model. Instead, it supports five fixed pre-main-sequence stellar presets keyed by effective temperature. These are anchored to literature values for real PMS systems chosen as rough matches to the desired temperature bins:
+| Effective temperature (K) | Stellar mass (M☉) | Stellar radius (R☉) | Accretion rate (M☉/yr) | Launch radius (R★) |
+| ---: | ---: | ---: | ---: | ---: |
+| 3800 | 0.5 | 1.8 | `1.89e-8` | 5 |
+| 4500 | 1.0 | 2.0 | `4.12e-8` | 5 |
+| 8000 | 2.0 | 2.0 | `7.13e-8` | 2.5 |
 
-- `4000 K`: anchored to `TW Hya`, using `M_star = 0.6 Msun` and `R_star = 1.22 Rsun`
-- `6000 K`: anchored to `AK Sco`, using `M_star = 1.2 Msun` and `R_star = 1.3 Rsun`
-- `6750 K`: anchored to `CQ Tau`, using `M_star = 1.5 Msun`, `L_star = 6.7 Lsun`, and `R_star = 1.89 Rsun`
-- `7500 K`: anchored to `HD 169142`, using `M_star = 1.6 Msun` and `R_star = 1.6 Rsun`
-- `10000 K`: anchored to `AB Aur`, using `M_star = 2.4 Msun` and `R_star = 2.3 Rsun`
+The instantaneous mass influx at the 5 au inner boundary of each frame-250
+Bondi snapshot sets the accretion rate. Each hotspot covers 1% of the stellar surface.
 
-Important interpretation:
-
-- The code still uses the nominal bin temperatures `4000 K`, `6000 K`, `6750 K`, `7500 K`, and `10000 K`.
-- The associated masses and radii are placeholders taken from nearby real PMS stars in the literature.
-- These are not a single coeval evolutionary sequence.
-- They are intended only as rough, literature-informed anchor points for cool, intermediate, and hotter PMS irradiation cases.
-- The preset table in `run.py` also records literature accretion rates, and the current driver uses `mdot` to add a simple accretion-hotspot UV contribution on top of the photospheric blackbody.
+The paper launcher uses a 5000 au slab with 512 geometrically spaced cells and
+densities of `1e5` and `1e6 cm^-3`. The first cell is 1.953125 au wide.
+The front moves from 20,000 au to 100 au. The gas temperature
+evolves, the dust temperature is fixed at 20 K, and the calculation uses strict
+equilibrium tracking at 240 of the 501 stored snapshots.
 
 For each density in `InfallStream1DConfig.nH_list_cm3`, the code:
 
@@ -74,6 +75,7 @@ The UV irradiation model in this validation is intentionally simple and fully pr
 The stellar radiation source is defined by:
 
 - `teff_K`: the stellar effective temperature
+- `mstar_msun`: the stellar mass, which sets the infall trajectory and accretion power
 - `rstar_rsun`: the stellar radius
 - `mdot_msun_yr`: the accretion rate
 - `accretion_fill_factor`: the fractional stellar surface area covered by the hotspot
@@ -81,19 +83,13 @@ The stellar radiation source is defined by:
 
 The run script supports two radiation modes:
 
-- `draine_scalar`: the historical validation setup. It converts the broad
+- `draine_scalar`: converts the broad
   stellar `912-2067 Angstrom` energy flux into a single Draine-normalized
   scalar and gives that same Draine-shaped field to all GOW17 photochannels.
-- `stellar_products`: the corrected setup. It keeps the same 1D incident-slab
+- `stellar_products` (default): uses the 1D incident-slab
   columns and dust attenuation, but supplies separate stellar-spectrum UV
   products for CO dissociation, H2 dissociation, C ionization, and CO
   photodesorption.
-
-The old saved validation outputs under `out/energy_0_tdust_0_eqtrack_1_*`
-were produced with `draine_scalar`. Corrected outputs are written with a
-`_rad_stellar_products` suffix, so they do not overwrite those old runs.
-
-In the current command-line workflow, these are not chosen independently. Selecting one of the supported temperatures from `run.py` automatically selects a fixed PMS-style radius, mass, and accretion rate. So when you pick `4000 K`, `6000 K`, `6750 K`, `7500 K`, or `10000 K`, you are choosing a full stellar preset, not only a temperature.
 
 The temperature sets the spectral shape of the photospheric blackbody, while the radius sets the emitting area and therefore the luminosity normalization. If `mdot_msun_yr > 0`, the model also adds a hotspot UV component whose luminosity scales with accretion power and whose emitting area is set by `accretion_fill_factor`. Changing from one preset to another therefore changes both the hardness of the stellar spectrum and the total UV output in the selected band.
 
@@ -130,14 +126,9 @@ This means the UV source strength depends on all of the following:
 
 - `teff_K`, through the blackbody shape and normalization
 - `rstar_rsun`, through the emitting area
-- `mdot_msun_yr`, through the accretion luminosity
+- `mstar_msun`, `mdot_msun_yr`, and `accretion_start_radius_rstar`, through the accretion luminosity
 - `accretion_fill_factor`, through the hotspot area and temperature
 - `uv_lam_min_cm` and `uv_lam_max_cm`, because only radiation inside that band contributes
-
-The stellar mass `mstar_msun` does not enter the blackbody luminosity directly, but it does enter the prescribed free-fall dynamics of the stream front. So changing the stellar preset changes both:
-
-- the irradiation through `teff_K` and `rstar_rsun`
-- the infall timing through `mstar_msun`
 
 After the band-limited luminosity is computed, the code assumes the radiation propagates freely from the star with inverse-square dilution. At distance `r` from the star, the band-integrated UV flux is:
 
@@ -334,7 +325,7 @@ If `track_infall_equilibrium=True`, the code also carries a second chemistry bra
 - The ordinary branch is the real time-dependent solution, advanced only by the physical elapsed time between snapshots.
 - The optional branch takes the same density structure, `A_V`, UV field, dust temperature, and gas-energy configuration at each recorded infall snapshot and solves to local equilibrium instead.
 - During this equilibrium solve, shielding is always iterated with the chemistry. There is no frozen-shielding single-pass mode in this validation.
-- Concretely, the tracker uses the Gow17 `astrochem` coupling strategy with convergence control: it performs at least `20` pseudo-time chemistry macro-updates by default, keeps refreshing self-shielding from the current abundances, and continues up to `100` shielding updates if needed until the shielding-coupled abundances stop changing at the configured tolerance.
+- The tracker uses the GOW17 `astrochem` coupling strategy with convergence control. The strict paper settings require 500 pseudo-time chemistry updates and cap the shielding iteration at 1000, with relative tolerances of `1e-6` for shielding and the solver.
 - Only after that shielding-coupled warm-up does it run the final equilibrium solve using the last updated shielding field.
 - These shielding refreshes happen once per macro-update. The current CVODE wrapper does not expose or control the solver's internal substep count directly, so this is not expressed as "every 100 internal chemistry timesteps."
 
@@ -347,58 +338,41 @@ The purpose of this branch is diagnostic. It lets you estimate how far from loca
 
 ## Running The Case
 
-Example:
+Run both densities for each of the three stars with [the adopted paper
+configuration](./paper_slabs_adopted.toml) and a 0.1 Draine ambient field.
 
 ```bash
-python validation/gow17_infall_stream_1d/run.py \
-  --evolve-energy 1 \
-  --estimate-tdust 1 \
-  --track-infall-equilibrium 1 \
-  --teff-k 7500 \
-  --min-chi 0.1 \
-  --output-time-power 3.0 \
-  --max-dlnchi 0.05
+python validation/gow17_infall_stream_1d/run_bondi_all_stars.py
 ```
 
-Supported values for `--teff-k` are only:
-
-- `4000`
-- `6000`
-- `6750`
-- `7500`
-- `10000`
-
-Each value selects the corresponding PMS stellar preset listed above.
-
-Smaller `--max-dlnchi` values make the adaptive infall integration more accurate and more expensive. Larger `--output-time-power` values shift more recorded frames toward the end of the infall. Changing `n_steps` changes only how many output/movie samples are stored.
-
-The run directory created under `out/` is:
-
-```text
-energy_<0|1>_tdust_<0|1>_eqtrack_<0|1>_teff_<temperature>K
-```
-
-Runs using `--radiation-mode stellar_products` append
-`_rad_stellar_products` to that directory name.
-
-Corrected stellar-spectrum example without mp4 generation:
+Run the matched replay with the old accretion prescription under the same
+output tree.
 
 ```bash
-python validation/gow17_infall_stream_1d/run.py \
-  --evolve-energy 0 \
-  --estimate-tdust 0 \
-  --track-infall-equilibrium 0 \
-  --teff-k 6750 \
-  --radiation-mode stellar_products \
-  --make-movies 0
+python validation/gow17_infall_stream_1d/run_bondi_all_stars.py \
+  --config validation/gow17_infall_stream_1d/paper_slabs_old.toml \
+  --output-root validation/gow17_infall_stream_1d/out/paper_slabs/old_accretion
 ```
 
-Compare an old scalar run against a corrected run:
+Each campaign uses three concurrent stellar workers. Choose `OMP_NUM_THREADS`
+and `NUMBA_NUM_THREADS` to fit the available cores across both campaigns. After
+both complete, the comparison checks the old run against the published PDF
+curves, writes `comparison.md` and `co_comparison.png` under `out/paper_slabs/`,
+and renders the two publication PDFs to the selected figure directory if the
+old-source replay passes. The PDF curve check uses PyMuPDF.
 
 ```bash
-python validation/gow17_infall_stream_1d/compare_runs.py \
-  --old-dir validation/gow17_infall_stream_1d/out/energy_0_tdust_0_eqtrack_1_teff_6750K \
-  --new-dir validation/gow17_infall_stream_1d/out/energy_0_tdust_0_eqtrack_0_teff_6750K_rad_stellar_products
+python validation/gow17_infall_stream_1d/compare_paper_slabs.py --figure-dir paper/figures
+```
+
+The generic `run.py` and `run_convergence.py` launchers use literature-anchored
+stellar presets and the default uniform grid. The convergence launcher scans a
+specified density over the chosen grid sizes and history cadences.
+
+```bash
+python validation/gow17_infall_stream_1d/run_convergence.py \
+  --teff-k 6750 --nH-cm3 1e5 --evolve-energy 1 --estimate-tdust 0 \
+  --n-cells-list 256 512 1024 --n-steps-list 500 1000
 ```
 
 
@@ -406,7 +380,7 @@ python validation/gow17_infall_stream_1d/compare_runs.py \
 
 Each top-level run directory contains:
 
-- `inputs.json`: full serialized configuration used for the run
+- `inputs.json`: full serialized configuration, including the hotspot inputs
 - `scan_summary.json`: summary metrics for each density
 - `density_scan_co_change.png`: relative CO abundance change versus density
 
@@ -473,23 +447,6 @@ Use this for the standard Milky Way conversion `N_H / A_V = 1.87e21 cm^-2 mag^-1
 - Kuiper, R., Klahr, H., Beuther, H., & Henning, T. 2013, A&A, 555, A81, doi:10.1051/0004-6361/201321404
 
 The Spitzer reference is the classical source for radiative-equilibrium grain heating arguments. The Kuiper et al. discussion is a convenient modern reference for the `T(r) proportional r^-1/2` optically thin grey scaling around a point source.
-
-### Pre-Main-Sequence Stellar Context
-
-- Baraffe, I., Homeier, D., Allard, F., & Chabrier, G. 2015, A&A, 577, A42, doi:10.1051/0004-6361/201425481
-- Siess, L., Dufour, E., & Forestini, M. 2000, A&A, 358, 593
-
-These references are appropriate background for the statement that PMS stars do not obey a single universal `M_star -> (R_star, T_eff)` mapping independent of age. The preset stellar parameters used here are only approximate representative PMS values; they are not taken from a single fixed-age evolutionary track.
-
-### Literature Anchors For The Placeholder Stellar Presets
-
-- `TW Hya` for the cool bin: the `4000 K` preset uses `M_star = 0.6 Msun` and `R_star = 1.22 Rsun` as a TW Hya-like T Tauri anchor.
-- `AK Sco` for the warmer intermediate bin: the `6000 K` preset uses `M_star = 1.2 Msun` and `R_star = 1.3 Rsun` as an AK Sco-like placeholder.
-- `CQ Tau` for the intermediate Herbig-like bin: the `6750 K` preset uses `M_star = 1.5 Msun`, `L_star = 6.7 Lsun`, and `R_star = 1.89 Rsun`.
-- `HD 169142` for the hotter Herbig-like bin: the `7500 K` preset uses `M_star = 1.6 Msun` and `R_star = 1.6 Rsun`.
-- `AB Aur` for the hottest bin: the `10000 K` preset uses `M_star = 2.4 Msun` and `R_star = 2.3 Rsun`.
-
-The preset table in [run.py](./run.py) also stores literature accretion-rate estimates for these stars, and [driver.py](./driver.py) now uses those values to include the simple accretion-hotspot UV component.
 
 ## Recommended Wording
 

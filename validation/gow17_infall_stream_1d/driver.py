@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import traceback
 from types import SimpleNamespace
@@ -1610,8 +1610,18 @@ def _run_one_density(cfg: InfallStream1DConfig, *, nH_cm3: float, out_dir: Path)
 
 
 def run(out_root: Path, cfg: InfallStream1DConfig) -> None:
-    out_root.mkdir(parents=True, exist_ok=True)
+    """Run the configured density scan and write its histories and summary.
 
+    Parameters
+    ----------
+    out_root : Path
+        Directory for one stellar source, including its configuration and
+        per-density output directories.
+    cfg : InfallStream1DConfig
+        Stellar, slab, and solver configuration for this scan.
+    """
+    out_root.mkdir(parents=True, exist_ok=True)
+    write_json(out_root / "inputs.json", {"config": asdict(cfg)})
 
     scan_rows = []
     for nH in cfg.nH_list_cm3:
