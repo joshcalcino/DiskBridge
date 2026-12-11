@@ -307,6 +307,8 @@ def _integrate_field_stack_to_dict(
     dirs: np.ndarray,
     field_names: Sequence[str],
     fields_stack: np.ndarray,
+    *,
+    out: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     if not field_names:
         return {}
@@ -322,8 +324,9 @@ def _integrate_field_stack_to_dict(
         cell_centers,
         dirs,
         fields_stack,
+        out=out,
     )
-    return {str(name): N_all[:, :, j] for j, name in enumerate(field_names)}
+    return {str(name): N_all[j] for j, name in enumerate(field_names)}
 
 
 def compute_L_geo_from_pathlengths(
@@ -531,7 +534,7 @@ def compute_column_rays_healpix(
     if not field_names:
         return candidate_idx, dirs, {}
     field_arrays = [_as_f64(str(name), field) for name, field in fields.items()]
-    fields_stack = np.ascontiguousarray(np.stack(field_arrays, axis=0), dtype=np.float64)
+    fields_stack = np.ascontiguousarray(np.stack(field_arrays, axis=-1), dtype=np.float64)
     out = _integrate_field_stack_to_dict(
         tracer,
         cell_centers,
@@ -656,7 +659,7 @@ def compute_co_shielding_healpix(
 
     field_names = list(fields.keys())
     fields_stack = np.ascontiguousarray(
-        np.stack([fields[name] for name in field_names], axis=0),
+        np.stack([fields[name] for name in field_names], axis=-1),
         dtype=np.float64,
     )
     cols = _integrate_field_stack_to_dict(
@@ -928,15 +931,19 @@ def compute_pdr_shielding_healpix(
         chi_eff_pdr = _multiply_3d_parallel(chi_arr, theta_pdr)
         return theta_h2, theta_co, theta_c, theta_pdr, chi_eff_pdr
 
-    # Stack full-grid fields once before chunking; the leading prefix is a
-    # contiguous zero-copy view of the shielding fields for starward rays.
+    # Stack full-grid fields cell-last-field once before chunking so both
+    # spherical DDA and starward integration read contiguous rows without copying.
     field_names = list(fields.keys())
-    n_shield = len(shielding_field_names)
     fields_stack = np.ascontiguousarray(
-        np.stack([fields[name] for name in field_names], axis=0),
+        np.stack([fields[name] for name in field_names], axis=-1),
         dtype=np.float64,
     )
-    star_fields_stack = fields_stack[:n_shield]
+    star_fields_stack = fields_stack
+    chunk_cols_buf = (
+        np.empty((len(field_names), int(chunk_size), npix), dtype=np.float64)
+        if n_chunks > 1
+        else None
+    )
 
     for ichunk, start in enumerate(range(0, n_candidates, int(chunk_size)), start=1):
         end = min(start + int(chunk_size), n_candidates)
@@ -950,12 +957,18 @@ def compute_pdr_shielding_healpix(
                 end - start,
             )
 
+        reusable_out = (
+            chunk_cols_buf
+            if (chunk_cols_buf is not None and (end - start) == int(chunk_size))
+            else None
+        )
         cols = _integrate_field_stack_to_dict(
             tracer,
             cell_centers_chunk,
             dirs,
             field_names,
             fields_stack,
+            out=reusable_out,
         )
 
         if ray_chunk_reducer is not None:
@@ -1025,10 +1038,9 @@ def compute_pdr_shielding_healpix(
         _scatter_candidates_3d(theta_c, candidate_idx_chunk, theta_c_mean)
         del theta_c_rays
 
-        theta_pdr_mean = theta_h2_mean
-        _scatter_candidates_3d(theta_pdr, candidate_idx_chunk, theta_h2_mean)
-
-        if visser is not None:
+        if visser is None:
+            _scatter_candidates_3d(theta_pdr, candidate_idx_chunk, theta_h2_mean)
+        else:
             N_CO_rays = cols["co"]
             if b_CO_kms_grid is not None:
                 b_eff = _effective_b_from_columns(

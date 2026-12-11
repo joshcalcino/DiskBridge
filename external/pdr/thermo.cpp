@@ -395,6 +395,52 @@ double Thermo::CoolingCOR(const double xCO, const double nHI, const double nH2,
   return (1./inv_LCO) * neff * xCO * facT;
 }
 
+Thermo::CoolingCORCell Thermo::PrepareCoolingCORCell(
+    const double nHI,
+    const double nH2,
+    const double ne,
+    const double temp) {
+  const double Tmax_CO = 2000.;
+  const double T = (temp < Tmax_CO) ? temp : Tmax_CO;
+  const double facT = pow(1. - exp(-T), 1.0e3);
+  const double Troot4 = pow(T, 0.25);
+  const double neff = nH2 + 1.75 * Troot4 * nHI + 680.1 / Troot4 * ne;
+  const int iT0 = Interp::LinearInterpIndex_(lenTCO_, TCO_, T);
+  const double log_L0 = -Interp::LP1Di_(TCO_, L0CO_, iT0, T);
+  const double L0 = pow(10, log_L0);
+  const double x0 = TCO_[iT0];
+  const double x1 = TCO_[iT0 + 1];
+
+  CoolingCORCell cell;
+  cell.neff = neff;
+  cell.L0 = L0;
+  cell.inv_L0 = 1. / L0;
+  cell.neff_facT = neff * facT;
+  for (int iy = 0; iy < lenNeffCO_; ++iy) {
+    const int base = iy * lenTCO_ + iT0;
+    cell.llte_1d[iy] = -Interp::LinearInterp_(x0, x1, LLTECO_[base], LLTECO_[base + 1], T);
+    cell.nhalf_1d[iy] = Interp::LinearInterp_(x0, x1, nhalfCO_[base], nhalfCO_[base + 1], T);
+    cell.alpha_1d[iy] = Interp::LinearInterp_(x0, x1, alphaCO_[base], alphaCO_[base + 1], T);
+  }
+  return cell;
+}
+
+double Thermo::CoolingCORCell::EvalUnitXCO(const double NCOeff) const {
+  const double eps = 1.0e13;
+  const double log_NCOeff = log10(NCOeff * 1.0e5 + eps);
+  const int iNeff0 = Interp::LinearInterpIndex_(lenNeffCO_, NeffCO_, log_NCOeff);
+  const double y0 = NeffCO_[iNeff0];
+  const double y1 = NeffCO_[iNeff0 + 1];
+  const double log_LLTE = Interp::LinearInterp_(y0, y1, llte_1d[iNeff0], llte_1d[iNeff0 + 1], log_NCOeff);
+  const double LLTE = pow(10, log_LLTE);
+  const double log_nhalf = Interp::LinearInterp_(y0, y1, nhalf_1d[iNeff0], nhalf_1d[iNeff0 + 1], log_NCOeff);
+  const double nhalf = pow(10, log_nhalf);
+  const double alpha = Interp::LinearInterp_(y0, y1, alpha_1d[iNeff0], alpha_1d[iNeff0 + 1], log_NCOeff);
+  const double inv_LCO = inv_L0 + neff / LLTE
+                         + inv_L0 * pow(neff / nhalf, alpha) * (1. - nhalf * L0 / LLTE);
+  return (1. / inv_LCO) * neff_facT;
+}
+
 double Thermo::CoolingH2(const double xH2, const double nHI, const double nH2,
                          const double nHe, const double nHplus, const double ne,
                          const double temp) {

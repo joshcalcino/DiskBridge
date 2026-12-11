@@ -141,28 +141,185 @@ KPH_H2_BASE = float(_KPH_BASE[IPH_H2])
 
 
 @njit(parallel=True, cache=True)
-def _apply_sobolev_limit_inplace(
+def _apply_sobolev_limit_and_stats_inplace(
     finite_columns: np.ndarray,
     nco_local: np.ndarray,
     projected_gradient: np.ndarray,
-) -> int:
-    """Replace finite columns by ``min(finite, n_CO / gradv)`` in place."""
+) -> tuple[int, int, float, float, float, float]:
+    """Validate, apply ``min(finite, n_CO / gradv)`` in place, and gather stats."""
 
     n_cells, n_dirs = finite_columns.shape
+    cell_fmin = np.empty(n_cells, dtype=np.float64)
+    cell_fmax = np.empty(n_cells, dtype=np.float64)
+    cell_hmin = np.empty(n_cells, dtype=np.float64)
+    cell_hmax = np.empty(n_cells, dtype=np.float64)
+    invalid_count = 0
     sobolev_limited = 0
-    for q in prange(n_cells * n_dirs):
-        cell = q // n_dirs
-        direction = q - cell * n_dirs
+    for cell in prange(n_cells):
         density = nco_local[cell]
-        gradient = projected_gradient[cell, direction]
-        if density <= 0.0:
-            finite_columns[cell, direction] = 0.0
-        elif gradient > 0.0:
-            sobolev = density / gradient
-            if sobolev < finite_columns[cell, direction]:
-                finite_columns[cell, direction] = sobolev
-                sobolev_limited += 1
-    return sobolev_limited
+        inv_c = 0
+        lim_c = 0
+        fmin = np.inf
+        fmax = -np.inf
+        hmin = np.inf
+        hmax = -np.inf
+        for direction in range(n_dirs):
+            val = finite_columns[cell, direction]
+            if not np.isfinite(val) or val < 0.0:
+                inv_c += 1
+            if val < fmin:
+                fmin = val
+            if val > fmax:
+                fmax = val
+            new_val = val
+            gradient = projected_gradient[cell, direction]
+            if density <= 0.0:
+                new_val = 0.0
+                finite_columns[cell, direction] = 0.0
+            elif gradient > 0.0:
+                sobolev = density / gradient
+                if sobolev < val:
+                    new_val = sobolev
+                    finite_columns[cell, direction] = sobolev
+                    lim_c += 1
+            if new_val < hmin:
+                hmin = new_val
+            if new_val > hmax:
+                hmax = new_val
+        invalid_count += inv_c
+        sobolev_limited += lim_c
+        cell_fmin[cell] = fmin
+        cell_fmax[cell] = fmax
+        cell_hmin[cell] = hmin
+        cell_hmax[cell] = hmax
+
+    finite_min = np.inf
+    finite_max = -np.inf
+    hybrid_min = np.inf
+    hybrid_max = -np.inf
+    for cell in range(n_cells):
+        if cell_fmin[cell] < finite_min:
+            finite_min = cell_fmin[cell]
+        if cell_fmax[cell] > finite_max:
+            finite_max = cell_fmax[cell]
+        if cell_hmin[cell] < hybrid_min:
+            hybrid_min = cell_hmin[cell]
+        if cell_hmax[cell] > hybrid_max:
+            hybrid_max = cell_hmax[cell]
+
+    return (
+        invalid_count,
+        sobolev_limited,
+        finite_min,
+        finite_max,
+        hybrid_min,
+        hybrid_max,
+    )
+
+
+@njit(parallel=True, cache=True)
+def _astrochem_step_convergence_parallel(
+    xH2_old: np.ndarray,
+    xH2_new: np.ndarray,
+    xCO_old: np.ndarray,
+    xCO_new: np.ndarray,
+    xCOice_old: np.ndarray,
+    xCOice_new: np.ndarray,
+    Tgas_old: np.ndarray,
+    Tgas_new: np.ndarray,
+    has_tgas: bool,
+    enable_co_phase: bool,
+    shielding_abstol: float,
+    shielding_reltol: float,
+    tgas_reltol: float,
+    rel_h2_out: np.ndarray,
+    rel_co_out: np.ndarray,
+    rel_coice_out: np.ndarray,
+    rel_tgas_out: np.ndarray,
+) -> tuple[float, float, float, float, int]:
+    """Compute relative AstroChem step deltas and converged-cell count in parallel."""
+    n_cells = xH2_old.size
+    block_size = 4096
+    n_blocks = (n_cells + block_size - 1) // block_size
+    b_h2 = np.zeros(n_blocks, dtype=np.float64)
+    b_co = np.zeros(n_blocks, dtype=np.float64)
+    b_coice = np.zeros(n_blocks, dtype=np.float64)
+    b_tgas = np.zeros(n_blocks, dtype=np.float64)
+    b_wc = np.zeros(n_blocks, dtype=np.int64)
+
+    for block in prange(n_blocks):
+        start = block * block_size
+        end = min(start + block_size, n_cells)
+        m_h2 = 0.0
+        m_co = 0.0
+        m_coice = 0.0
+        m_tgas = 0.0
+        wc = 0
+        for i in range(start, end):
+            nh2 = xH2_new[i]
+            dh2 = abs(nh2)
+            denom_h2 = dh2 if dh2 > shielding_abstol else shielding_abstol
+            rh2 = abs(nh2 - xH2_old[i]) / denom_h2
+            rel_h2_out[i] = rh2
+            if rh2 > m_h2:
+                m_h2 = rh2
+
+            nco = xCO_new[i]
+            dco = abs(nco)
+            denom_co = dco if dco > shielding_abstol else shielding_abstol
+            rco = abs(nco - xCO_old[i]) / denom_co
+            rel_co_out[i] = rco
+            if rco > m_co:
+                m_co = rco
+
+            r_max = rh2 if rh2 > rco else rco
+            if enable_co_phase:
+                ncoi = xCOice_new[i]
+                dcoi = abs(ncoi)
+                denom_coi = dcoi if dcoi > shielding_abstol else shielding_abstol
+                rcoi = abs(ncoi - xCOice_old[i]) / denom_coi
+                rel_coice_out[i] = rcoi
+                if rcoi > m_coice:
+                    m_coice = rcoi
+                if rcoi > r_max:
+                    r_max = rcoi
+
+            ok = r_max <= shielding_reltol
+            if has_tgas:
+                tn = Tgas_new[i]
+                dt = abs(tn)
+                denom_t = dt if dt > 1.0 else 1.0
+                rt = abs(tn - Tgas_old[i]) / denom_t
+                rel_tgas_out[i] = rt
+                if rt > m_tgas:
+                    m_tgas = rt
+                ok = ok and (rt <= tgas_reltol)
+            if ok:
+                wc += 1
+
+        b_h2[block] = m_h2
+        b_co[block] = m_co
+        b_coice[block] = m_coice
+        b_tgas[block] = m_tgas
+        b_wc[block] = wc
+
+    d_h2 = 0.0
+    d_co = 0.0
+    d_coice = 0.0
+    d_tgas = 0.0
+    well_converged_count = 0
+    for block in range(n_blocks):
+        if b_h2[block] > d_h2:
+            d_h2 = b_h2[block]
+        if b_co[block] > d_co:
+            d_co = b_co[block]
+        if b_coice[block] > d_coice:
+            d_coice = b_coice[block]
+        if b_tgas[block] > d_tgas:
+            d_tgas = b_tgas[block]
+        well_converged_count += b_wc[block]
+
+    return d_h2, d_co, d_coice, d_tgas, well_converged_count
 
 
 @dataclass(frozen=True)
@@ -2619,11 +2776,9 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
             columns_by_name: dict[str, np.ndarray],
         ) -> None:
             started = time.perf_counter()
-            columns = np.asarray(
+            columns = np.ascontiguousarray(
                 columns_by_name["co_cooling_nco_over_b"], dtype=np.float64
             )
-            if np.any(~np.isfinite(columns)) or np.any(columns < 0.0):
-                raise ValueError("finite directional CO columns must be non-negative and finite")
             flat_idx = np.ravel_multi_index(candidate_idx_chunk.T, dims=shape)
             projected = projected_velocity_gradient_s1(
                 rad.model.mesh,
@@ -2631,32 +2786,34 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
                 candidate_idx_chunk,
                 ray_directions,
             )
-            stats["finite_min_internal"] = min(
-                stats["finite_min_internal"], float(np.min(columns))
+            (
+                invalid_count,
+                sobolev_limited,
+                fmin,
+                fmax,
+                hmin,
+                hmax,
+            ) = _apply_sobolev_limit_and_stats_inplace(
+                columns,
+                np.ascontiguousarray(nco_flat[flat_idx]),
+                projected,
             )
-            stats["finite_max_internal"] = max(
-                stats["finite_max_internal"], float(np.max(columns))
-            )
-            stats["sobolev_limited_directions"] += int(
-                _apply_sobolev_limit_inplace(
-                    columns,
-                    np.ascontiguousarray(nco_flat[flat_idx]),
-                    projected,
+            if invalid_count > 0:
+                raise ValueError(
+                    "finite directional CO columns must be non-negative and finite"
                 )
-            )
+            stats["finite_min_internal"] = min(stats["finite_min_internal"], float(fmin))
+            stats["finite_max_internal"] = max(stats["finite_max_internal"], float(fmax))
+            stats["sobolev_limited_directions"] += int(sobolev_limited)
             stats["total_directions"] += int(columns.size)
-            stats["hybrid_min_internal"] = min(
-                stats["hybrid_min_internal"], float(np.min(columns))
-            )
-            stats["hybrid_max_internal"] = max(
-                stats["hybrid_max_internal"], float(np.max(columns))
-            )
+            stats["hybrid_min_internal"] = min(stats["hybrid_min_internal"], float(hmin))
+            stats["hybrid_max_internal"] = max(stats["hybrid_max_internal"], float(hmax))
             reduced = _gow17.reduce_directional_co_cooling(
                 temperature=np.ascontiguousarray(temperature[flat_idx]),
                 nHI=np.ascontiguousarray(n_hi[flat_idx]),
                 nH2=np.ascontiguousarray(n_h2[flat_idx]),
                 ne=np.ascontiguousarray(n_e[flat_idx]),
-                columns=np.ascontiguousarray(columns),
+                columns=columns,
             )
             NCOeff_external_arr[flat_idx] = np.asarray(
                 reduced["NCOeff_equivalent"], dtype=np.float64
@@ -3319,12 +3476,17 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
                     accel_prev2 = None
                     accel_prev1 = {idx: y_state[:, idx].copy() for idx in accel_species}
 
+            rel_h2 = np.empty(ncells, dtype=np.float64)
+            rel_co = np.empty(ncells, dtype=np.float64)
+            rel_coice = np.empty(ncells if enable_co_phase else 1, dtype=np.float64)
+            rel_tgas = np.empty(ncells if not const_temp else 1, dtype=np.float64)
+            empty_1d = np.empty(1, dtype=np.float64)
+
             for k_step in range(checkpoint_start, N):
                 step_started = time.perf_counter()
-                y_state[:, :] = _project(y_state)
-                xCO_old = np.ascontiguousarray(y_state[:, I_CO].copy(), dtype=np.float64)
-                xCO_ice_old = np.ascontiguousarray(y_state[:, I_CO_ICE].copy(), dtype=np.float64)
-                xH2_old = np.ascontiguousarray(y_state[:, I_H2].copy(), dtype=np.float64)
+                xCO_old = np.ascontiguousarray(y_state[:, I_CO], dtype=np.float64)
+                xCO_ice_old = np.ascontiguousarray(y_state[:, I_CO_ICE], dtype=np.float64)
+                xH2_old = np.ascontiguousarray(y_state[:, I_H2], dtype=np.float64)
                 Tgas_old = _state_temperature(y_state) if not const_temp else None
 
                 # Step 1+2: compute columns and shielding from current y_state.
@@ -3398,54 +3560,54 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
                             floor=shielding_abstol,
                         )
                     )
+                    if acceleration_entries > 0:
+                        y_state[:, :] = _project(y_state)
                 if astrochem_acceleration == "aitken" and accel_prev1 is not None:
                     accel_prev2 = accel_prev1
                     accel_prev1 = {idx: y_state[:, idx].copy() for idx in accel_species}
                 status_step = np.asarray(result["status"], dtype=np.int32)
                 status_acc = _accumulate_solver_status(status_acc, status_step)
-                y_state[:, :] = _project(y_state)
 
                 # Step 4: convergence diagnostics.
-                xCO_new = y_state[:, I_CO]
-                xCO_ice_new = y_state[:, I_CO_ICE]
-                xH2_new = y_state[:, I_H2]
-
-                denom_h2 = np.maximum(np.abs(xH2_new), shielding_abstol)
-                denom_co = np.maximum(np.abs(xCO_new), shielding_abstol)
-                denom_coice = np.maximum(np.abs(xCO_ice_new), shielding_abstol)
-                rel_h2 = np.abs(xH2_new - xH2_old) / denom_h2
-                rel_co = np.abs(xCO_new - xCO_old) / denom_co
-                rel_coice = np.abs(xCO_ice_new - xCO_ice_old) / denom_coice
-                rel_tgas = None
-                if Tgas_old is not None:
-                    Tgas_new = _state_temperature(y_state)
-                    denom_tgas = np.maximum(np.abs(Tgas_new), 1.0)
-                    rel_tgas = np.abs(Tgas_new - Tgas_old) / denom_tgas
-                d_h2 = float(np.max(rel_h2))
-                d_co = float(np.max(rel_co))
-                d_coice = float(np.max(rel_coice)) if enable_co_phase else 0.0
-                d_h2_hist.append(d_h2)
-                d_co_hist.append(d_co)
-                d_coice_hist.append(d_coice)
+                has_tgas = Tgas_old is not None
+                Tgas_new = _state_temperature(y_state) if has_tgas else empty_1d
+                d_h2, d_co, d_coice, d_tgas, well_converged_count = (
+                    _astrochem_step_convergence_parallel(
+                        xH2_old,
+                        np.ascontiguousarray(y_state[:, I_H2], dtype=np.float64),
+                        xCO_old,
+                        np.ascontiguousarray(y_state[:, I_CO], dtype=np.float64),
+                        xCO_ice_old,
+                        np.ascontiguousarray(y_state[:, I_CO_ICE], dtype=np.float64),
+                        Tgas_old if has_tgas else empty_1d,
+                        Tgas_new,
+                        has_tgas,
+                        bool(enable_co_phase),
+                        float(shielding_abstol),
+                        float(shielding_reltol),
+                        float(tgas_convergence_reltol),
+                        rel_h2,
+                        rel_co,
+                        rel_coice,
+                        rel_tgas,
+                    )
+                )
+                d_h2_hist.append(float(d_h2))
+                d_co_hist.append(float(d_co))
+                d_coice_hist.append(float(d_coice) if enable_co_phase else 0.0)
                 d_h2_median_hist.append(float(np.median(rel_h2)))
                 d_co_median_hist.append(float(np.median(rel_co)))
                 d_coice_median_hist.append(float(np.median(rel_coice)) if enable_co_phase else 0.0)
-                if rel_tgas is not None:
-                    d_tgas_hist.append(float(np.max(rel_tgas)))
+                if has_tgas:
+                    d_tgas_hist.append(float(d_tgas))
                     d_tgas_median_hist.append(float(np.median(rel_tgas)))
-                rel_shield = np.maximum(rel_h2, rel_co)
-                if enable_co_phase:
-                    rel_shield = np.maximum(rel_shield, rel_coice)
-                well_converged = rel_shield <= shielding_reltol
-                if rel_tgas is not None:
-                    well_converged &= rel_tgas <= tgas_convergence_reltol
-                well_converged_cells_hist.append(int(np.sum(well_converged)))
-                well_converged_fraction_hist.append(float(np.mean(well_converged)))
+                well_converged_cells_hist.append(int(well_converged_count))
+                well_converged_fraction_hist.append(float(well_converged_count) / float(ncells))
                 bad_status_hist.append(int(np.sum(status_step != 0)))
                 astrochem_acceleration_cells_hist.append(int(acceleration_cells))
                 astrochem_acceleration_entries_hist.append(int(acceleration_entries))
 
-                if rel_tgas is not None:
+                if has_tgas:
                     step_seconds = time.perf_counter() - step_started
                     logger.info(
                         "astrochem step %d/%d: t_target=%.3e yr, dt=%.3e yr, "

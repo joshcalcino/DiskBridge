@@ -80,7 +80,7 @@ def compute_vertical_cd_cm2(mesh, nH_cm3: np.ndarray) -> np.ndarray:
 
     dirs = np.asarray([[0.0, 0.0, 1.0]], dtype=np.float64)
 
-    fields_stack = np.asarray(nH_cm3[None, ...], dtype=np.float64)
+    fields_stack = np.ascontiguousarray(nH_cm3[..., None], dtype=np.float64)
 
     N_all = integrate_rays_multi(
         tracer,
@@ -89,7 +89,7 @@ def compute_vertical_cd_cm2(mesh, nH_cm3: np.ndarray) -> np.ndarray:
         fields_stack,
     )
 
-    CD = N_all[:, 0, 0].reshape(shape)
+    CD = N_all[0, :, 0].reshape(shape)
     return CD
 
 

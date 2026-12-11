@@ -123,6 +123,21 @@ class Thermo {
      * Cooling rate for CO rotational lines in erg H^-1 s^-1*/
     static double CoolingCOR(const double xCO, const double nHI, const double nH2,
                       const double ne, const double T, const double NCOeff);
+    struct CoolingCORCell {
+      double neff;
+      double L0;
+      double inv_L0;
+      double neff_facT;
+      double llte_1d[11];
+      double nhalf_1d[11];
+      double alpha_1d[11];
+      double EvalUnitXCO(const double NCOeff) const;
+    };
+    static CoolingCORCell PrepareCoolingCORCell(
+        const double nHI,
+        const double nH2,
+        const double ne,
+        const double temp);
     /* Cooling by H2 vibration and rotation lines.
      * Collision species: HI, H2, He, H+, e
      * Note: Using Glover + Abel 2008 fitting formulas in Table 8, assuming

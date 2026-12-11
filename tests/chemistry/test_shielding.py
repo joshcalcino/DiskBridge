@@ -141,7 +141,7 @@ def test_scalar_extinction_matches_per_bin_columns(mesh):
     star_columns = integrate_starward_rays_multi(
         tracer,
         centers,
-        np.stack(dust_rho_bins, axis=0),
+        np.stack(dust_rho_bins, axis=-1),
         candidate_idx=(candidate_idx if mesh.coord_system == "spherical" else None),
     )
     np.testing.assert_allclose(

@@ -347,7 +347,7 @@ static py::dict solve_batch_equilibrium(
         solver.SetMxsteps(mxsteps);
         solver.SetMaxOrd(maxord);
 
-        #pragma omp for schedule(dynamic)
+        #pragma omp for schedule(dynamic, 64)
         for (py::ssize_t i = 0; i < Ncells; ++i) {
             ode.SetInit(0.0, y0_ptr + i * N_Y);
             ode.SetnH(nH_ptr[i]);
@@ -639,7 +639,7 @@ static py::dict solve_batch_time(
         solver.SetMxsteps(mxsteps);
         solver.SetMaxOrd(maxord);
 
-        #pragma omp for schedule(dynamic)
+        #pragma omp for schedule(dynamic, 64)
         for (py::ssize_t i = 0; i < Ncells; ++i) {
             ode.SetInit(0.0, y0_ptr + i * N_Y);
             ode.SetnH(nH_ptr[i]);
@@ -876,7 +876,7 @@ static py::dict eval_rhs_batch(
 
     py::gil_scoped_release release;
 
-    #pragma omp parallel for schedule(dynamic)
+    #pragma omp parallel for schedule(dynamic, 64)
     for (py::ssize_t i = 0; i < Ncells; ++i) {
         SUNContext sunctx = NULL;
         N_Vector y_vec = NULL;
@@ -1018,22 +1018,6 @@ static py::dict reduce_directional_co_cooling(
     const double *nH2_ptr = nH2.data();
     const double *ne_ptr = ne.data();
     const double *columns_ptr = columns.data();
-    for (py::ssize_t i = 0; i < ncells; ++i) {
-        if (!std::isfinite(temperature_ptr[i]) || temperature_ptr[i] <= 0.0 ||
-            !std::isfinite(nHI_ptr[i]) || nHI_ptr[i] < 0.0 ||
-            !std::isfinite(nH2_ptr[i]) || nH2_ptr[i] < 0.0 ||
-            !std::isfinite(ne_ptr[i]) || ne_ptr[i] < 0.0) {
-            throw std::invalid_argument(
-                "CO cooling state arrays must be finite with positive temperature "
-                "and non-negative collider densities");
-        }
-    }
-    for (py::ssize_t i = 0; i < ncells * ndirs; ++i) {
-        if (!std::isfinite(columns_ptr[i]) || columns_ptr[i] < 0.0) {
-            throw std::invalid_argument(
-                "Directional CO effective columns must be finite and non-negative");
-        }
-    }
 
     py::array_t<double> equivalent(py::array::ShapeContainer{ncells});
     py::array_t<double> mean_cooling(py::array::ShapeContainer{ncells});
@@ -1041,178 +1025,217 @@ static py::dict reduce_directional_co_cooling(
     double *equivalent_ptr = equivalent.mutable_data();
     double *mean_ptr = mean_cooling.mutable_data();
     double *equivalent_cooling_ptr = equivalent_cooling.mutable_data();
+    std::atomic<bool> invalid_state{false};
+    std::atomic<bool> invalid_columns{false};
     std::atomic<long long> failures{0};
     std::atomic<long long> local_bracket_fallbacks{0};
 
     py::gil_scoped_release release;
-    #pragma omp parallel for schedule(guided)
-    for (py::ssize_t i = 0; i < ncells; ++i) {
-        const double *row = columns_ptr + i * ndirs;
-        double col_min = row[0];
-        double col_max = row[0];
-        double target = 0.0;
-        for (py::ssize_t k = 0; k < ndirs; ++k) {
-            col_min = std::min(col_min, row[k]);
-            col_max = std::max(col_max, row[k]);
-            target += Thermo::CoolingCOR(
-                1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i], row[k]);
-        }
-        target /= static_cast<double>(ndirs);
-        mean_ptr[i] = target;
+    #pragma omp parallel
+    {
+        std::vector<double> rates_buf(static_cast<std::size_t>(ndirs));
+        std::vector<std::pair<double, double>> samples;
 
-        const double rate_min_col = Thermo::CoolingCOR(
-            1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i], col_min);
-        const double rate_max_col = Thermo::CoolingCOR(
-            1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i], col_max);
-        const double scale = std::max(std::abs(rate_min_col), 1.0e-300);
-        const double tol = rtol * scale;
-        if (!std::isfinite(target) || !std::isfinite(rate_min_col) ||
-            !std::isfinite(rate_max_col)) {
-            equivalent_ptr[i] = std::numeric_limits<double>::quiet_NaN();
-            equivalent_cooling_ptr[i] = std::numeric_limits<double>::quiet_NaN();
-            failures.fetch_add(1, std::memory_order_relaxed);
-            continue;
-        }
-
-        const bool endpoint_brackets_target =
-            rate_max_col <= rate_min_col + tol &&
-            target <= rate_min_col + tol && target >= rate_max_col - tol;
-        if (!endpoint_brackets_target) {
-            // Interpolated Omukai fit parameters can produce a shallow local
-            // cusp. Recover all brackets visible in the directional samples.
-            std::vector<std::pair<double, double>> samples;
-            samples.reserve(static_cast<std::size_t>(ndirs));
-            double q_reference = 0.0;
-            bool finite_samples = true;
+        #pragma omp for schedule(guided)
+        for (py::ssize_t i = 0; i < ncells; ++i) {
+            if (!std::isfinite(temperature_ptr[i]) || temperature_ptr[i] <= 0.0 ||
+                !std::isfinite(nHI_ptr[i]) || nHI_ptr[i] < 0.0 ||
+                !std::isfinite(nH2_ptr[i]) || nH2_ptr[i] < 0.0 ||
+                !std::isfinite(ne_ptr[i]) || ne_ptr[i] < 0.0) {
+                invalid_state.store(true, std::memory_order_relaxed);
+                continue;
+            }
+            const double *row = columns_ptr + i * ndirs;
+            bool row_cols_valid = true;
             for (py::ssize_t k = 0; k < ndirs; ++k) {
-                const double q = std::log10(row[k] * 1.0e5 + 1.0e13);
-                const double rate = Thermo::CoolingCOR(
-                    1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i], row[k]);
-                if (!std::isfinite(q) || !std::isfinite(rate)) {
-                    finite_samples = false;
+                if (!std::isfinite(row[k]) || row[k] < 0.0) {
+                    row_cols_valid = false;
                     break;
                 }
-                q_reference += q;
-                samples.emplace_back(q, rate);
             }
-            if (!finite_samples) {
+            if (!row_cols_valid) {
+                invalid_columns.store(true, std::memory_order_relaxed);
+                continue;
+            }
+
+            const Thermo::CoolingCORCell cell_cor = Thermo::PrepareCoolingCORCell(
+                nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i]);
+
+            double col_min = row[0];
+            double col_max = row[0];
+            double target = 0.0;
+            for (py::ssize_t k = 0; k < ndirs; ++k) {
+                const double col_k = row[k];
+                if (col_k < col_min) {
+                    col_min = col_k;
+                }
+                if (col_k > col_max) {
+                    col_max = col_k;
+                }
+                const double r_k = cell_cor.EvalUnitXCO(col_k);
+                rates_buf[static_cast<std::size_t>(k)] = r_k;
+                target += r_k;
+            }
+            target /= static_cast<double>(ndirs);
+            mean_ptr[i] = target;
+
+            const double rate_min_col = cell_cor.EvalUnitXCO(col_min);
+            const double rate_max_col = cell_cor.EvalUnitXCO(col_max);
+            const double scale = std::max(std::abs(rate_min_col), 1.0e-300);
+            const double tol = rtol * scale;
+            if (!std::isfinite(target) || !std::isfinite(rate_min_col) ||
+                !std::isfinite(rate_max_col)) {
                 equivalent_ptr[i] = std::numeric_limits<double>::quiet_NaN();
                 equivalent_cooling_ptr[i] = std::numeric_limits<double>::quiet_NaN();
                 failures.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            q_reference /= static_cast<double>(ndirs);
-            std::sort(samples.begin(), samples.end());
 
-            // Multiple roots are possible across the cusp. Prefer the one
-            // that best represents the directional column population.
-            double best_q = std::numeric_limits<double>::quiet_NaN();
-            double best_rate = std::numeric_limits<double>::quiet_NaN();
-            double best_distance = std::numeric_limits<double>::infinity();
-            for (const auto &sample : samples) {
-                if (std::abs(sample.second - target) <= tol) {
-                    const double distance = std::abs(sample.first - q_reference);
+            const bool endpoint_brackets_target =
+                rate_max_col <= rate_min_col + tol &&
+                target <= rate_min_col + tol && target >= rate_max_col - tol;
+            if (!endpoint_brackets_target) {
+                // Interpolated Omukai fit parameters can produce a shallow local
+                // cusp. Recover all brackets visible in the directional samples.
+                samples.clear();
+                samples.reserve(static_cast<std::size_t>(ndirs));
+                double q_reference = 0.0;
+                bool finite_samples = true;
+                for (py::ssize_t k = 0; k < ndirs; ++k) {
+                    const double q = std::log10(row[k] * 1.0e5 + 1.0e13);
+                    const double rate = rates_buf[static_cast<std::size_t>(k)];
+                    if (!std::isfinite(q) || !std::isfinite(rate)) {
+                        finite_samples = false;
+                        break;
+                    }
+                    q_reference += q;
+                    samples.emplace_back(q, rate);
+                }
+                if (!finite_samples) {
+                    equivalent_ptr[i] = std::numeric_limits<double>::quiet_NaN();
+                    equivalent_cooling_ptr[i] = std::numeric_limits<double>::quiet_NaN();
+                    failures.fetch_add(1, std::memory_order_relaxed);
+                    continue;
+                }
+                q_reference /= static_cast<double>(ndirs);
+                std::sort(samples.begin(), samples.end());
+
+                // Multiple roots are possible across the cusp. Prefer the one
+                // that best represents the directional column population.
+                double best_q = std::numeric_limits<double>::quiet_NaN();
+                double best_rate = std::numeric_limits<double>::quiet_NaN();
+                double best_distance = std::numeric_limits<double>::infinity();
+                for (const auto &sample : samples) {
+                    if (std::abs(sample.second - target) <= tol) {
+                        const double distance = std::abs(sample.first - q_reference);
+                        if (distance < best_distance ||
+                            (distance == best_distance && sample.first < best_q)) {
+                            best_q = sample.first;
+                            best_rate = sample.second;
+                            best_distance = distance;
+                        }
+                    }
+                }
+
+                for (py::ssize_t k = 0; k + 1 < ndirs; ++k) {
+                    double q_lo = samples[static_cast<std::size_t>(k)].first;
+                    double q_hi = samples[static_cast<std::size_t>(k + 1)].first;
+                    double f_lo = samples[static_cast<std::size_t>(k)].second - target;
+                    const double f_hi =
+                        samples[static_cast<std::size_t>(k + 1)].second - target;
+                    const bool sign_change =
+                        (f_lo < 0.0 && f_hi > 0.0) || (f_lo > 0.0 && f_hi < 0.0);
+                    if (!sign_change || q_lo == q_hi) {
+                        continue;
+                    }
+
+                    double q_mid = q_lo;
+                    double rate_mid = samples[static_cast<std::size_t>(k)].second;
+                    for (int iteration = 0; iteration < max_iter; ++iteration) {
+                        q_mid = 0.5 * (q_lo + q_hi);
+                        const double col_mid =
+                            std::max((std::pow(10.0, q_mid) - 1.0e13) / 1.0e5, 0.0);
+                        rate_mid = cell_cor.EvalUnitXCO(col_mid);
+                        const double f_mid = rate_mid - target;
+                        if (!std::isfinite(rate_mid) || std::abs(f_mid) <= tol) {
+                            break;
+                        }
+                        const bool root_in_lower_half =
+                            (f_lo < 0.0 && f_mid > 0.0) ||
+                            (f_lo > 0.0 && f_mid < 0.0);
+                        if (root_in_lower_half) {
+                            q_hi = q_mid;
+                        } else {
+                            q_lo = q_mid;
+                            f_lo = f_mid;
+                        }
+                    }
+                    if (!std::isfinite(rate_mid) ||
+                        std::abs(rate_mid - target) > 5.0 * tol) {
+                        continue;
+                    }
+                    const double distance = std::abs(q_mid - q_reference);
                     if (distance < best_distance ||
-                        (distance == best_distance && sample.first < best_q)) {
-                        best_q = sample.first;
-                        best_rate = sample.second;
+                        (distance == best_distance && q_mid < best_q)) {
+                        best_q = q_mid;
+                        best_rate = rate_mid;
                         best_distance = distance;
                     }
                 }
-            }
 
-            for (py::ssize_t k = 0; k + 1 < ndirs; ++k) {
-                double q_lo = samples[static_cast<std::size_t>(k)].first;
-                double q_hi = samples[static_cast<std::size_t>(k + 1)].first;
-                double f_lo = samples[static_cast<std::size_t>(k)].second - target;
-                const double f_hi =
-                    samples[static_cast<std::size_t>(k + 1)].second - target;
-                const bool sign_change =
-                    (f_lo < 0.0 && f_hi > 0.0) || (f_lo > 0.0 && f_hi < 0.0);
-                if (!sign_change || q_lo == q_hi) {
+                if (!std::isfinite(best_q) || !std::isfinite(best_rate)) {
+                    equivalent_ptr[i] = std::numeric_limits<double>::quiet_NaN();
+                    equivalent_cooling_ptr[i] = std::numeric_limits<double>::quiet_NaN();
+                    failures.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-
-                double q_mid = q_lo;
-                double rate_mid = samples[static_cast<std::size_t>(k)].second;
-                for (int iteration = 0; iteration < max_iter; ++iteration) {
-                    q_mid = 0.5 * (q_lo + q_hi);
-                    const double col_mid =
-                        std::max((std::pow(10.0, q_mid) - 1.0e13) / 1.0e5, 0.0);
-                    rate_mid = Thermo::CoolingCOR(
-                        1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i],
-                        temperature_ptr[i], col_mid);
-                    const double f_mid = rate_mid - target;
-                    if (!std::isfinite(rate_mid) || std::abs(f_mid) <= tol) {
-                        break;
-                    }
-                    const bool root_in_lower_half =
-                        (f_lo < 0.0 && f_mid > 0.0) ||
-                        (f_lo > 0.0 && f_mid < 0.0);
-                    if (root_in_lower_half) {
-                        q_hi = q_mid;
-                    } else {
-                        q_lo = q_mid;
-                        f_lo = f_mid;
-                    }
-                }
-                if (!std::isfinite(rate_mid) ||
-                    std::abs(rate_mid - target) > 5.0 * tol) {
-                    continue;
-                }
-                const double distance = std::abs(q_mid - q_reference);
-                if (distance < best_distance ||
-                    (distance == best_distance && q_mid < best_q)) {
-                    best_q = q_mid;
-                    best_rate = rate_mid;
-                    best_distance = distance;
-                }
-            }
-
-            if (!std::isfinite(best_q) || !std::isfinite(best_rate)) {
-                equivalent_ptr[i] = std::numeric_limits<double>::quiet_NaN();
-                equivalent_cooling_ptr[i] = std::numeric_limits<double>::quiet_NaN();
-                failures.fetch_add(1, std::memory_order_relaxed);
+                equivalent_ptr[i] =
+                    std::max((std::pow(10.0, best_q) - 1.0e13) / 1.0e5, 0.0);
+                equivalent_cooling_ptr[i] = best_rate;
+                local_bracket_fallbacks.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            equivalent_ptr[i] =
-                std::max((std::pow(10.0, best_q) - 1.0e13) / 1.0e5, 0.0);
-            equivalent_cooling_ptr[i] = best_rate;
-            local_bracket_fallbacks.fetch_add(1, std::memory_order_relaxed);
-            continue;
-        }
 
-        if (col_min == col_max || std::abs(rate_min_col - rate_max_col) <= tol) {
-            equivalent_ptr[i] = col_min;
-            equivalent_cooling_ptr[i] = rate_min_col;
-            continue;
-        }
+            if (col_min == col_max || std::abs(rate_min_col - rate_max_col) <= tol) {
+                equivalent_ptr[i] = col_min;
+                equivalent_cooling_ptr[i] = rate_min_col;
+                continue;
+            }
 
-        double q_lo = std::log10(col_min * 1.0e5 + 1.0e13);
-        double q_hi = std::log10(col_max * 1.0e5 + 1.0e13);
-        double col_mid = col_min;
-        double rate_mid = rate_min_col;
-        for (int iteration = 0; iteration < max_iter; ++iteration) {
-            const double q_mid = 0.5 * (q_lo + q_hi);
-            col_mid = std::max((std::pow(10.0, q_mid) - 1.0e13) / 1.0e5, 0.0);
-            rate_mid = Thermo::CoolingCOR(
-                1.0, nHI_ptr[i], nH2_ptr[i], ne_ptr[i], temperature_ptr[i], col_mid);
-            if (std::abs(rate_mid - target) <= tol) {
-                break;
+            double q_lo = std::log10(col_min * 1.0e5 + 1.0e13);
+            double q_hi = std::log10(col_max * 1.0e5 + 1.0e13);
+            double col_mid = col_min;
+            double rate_mid = rate_min_col;
+            for (int iteration = 0; iteration < max_iter; ++iteration) {
+                const double q_mid = 0.5 * (q_lo + q_hi);
+                col_mid = std::max((std::pow(10.0, q_mid) - 1.0e13) / 1.0e5, 0.0);
+                rate_mid = cell_cor.EvalUnitXCO(col_mid);
+                if (std::abs(rate_mid - target) <= tol) {
+                    break;
+                }
+                if (rate_mid > target) {
+                    q_lo = q_mid;
+                } else {
+                    q_hi = q_mid;
+                }
             }
-            if (rate_mid > target) {
-                q_lo = q_mid;
-            } else {
-                q_hi = q_mid;
+            equivalent_ptr[i] = col_mid;
+            equivalent_cooling_ptr[i] = rate_mid;
+            if (!std::isfinite(rate_mid) || std::abs(rate_mid - target) > 5.0 * tol) {
+                failures.fetch_add(1, std::memory_order_relaxed);
             }
-        }
-        equivalent_ptr[i] = col_mid;
-        equivalent_cooling_ptr[i] = rate_mid;
-        if (!std::isfinite(rate_mid) || std::abs(rate_mid - target) > 5.0 * tol) {
-            failures.fetch_add(1, std::memory_order_relaxed);
         }
     }
     py::gil_scoped_acquire acquire;
+    if (invalid_state.load()) {
+        throw std::invalid_argument(
+            "CO cooling state arrays must be finite with positive temperature "
+            "and non-negative collider densities");
+    }
+    if (invalid_columns.load()) {
+        throw std::invalid_argument(
+            "Directional CO effective columns must be finite and non-negative");
+    }
     if (failures.load() > 0) {
         throw std::runtime_error(
             "Directional CO cooling reduction failed monotonicity or inversion checks in " +

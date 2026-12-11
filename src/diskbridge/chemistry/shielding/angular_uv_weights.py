@@ -537,7 +537,7 @@ def compute_uv_direction_weights_healpix(
         }
 
     alpha_uv = _build_uv_extinction_field(dust_rho_bins, kext_uv, mesh_shape)
-    alpha_uv_stack = alpha_uv[np.newaxis, ...]
+    alpha_uv_stack = alpha_uv[..., np.newaxis]
 
     keep_debug_arrays = bool(keep_debug_arrays)
     keep_closure_diagnostics = bool(keep_closure_diagnostics)
@@ -582,6 +582,13 @@ def compute_uv_direction_weights_healpix(
         keep_debug_arrays,
     )
 
+    tau_chunk_buf = (
+        np.empty((1, int(chunk_size), npix), dtype=np.float64)
+        if n_chunks > 1
+        else None
+    )
+    tau_stop_limit = 750.0 if not keep_debug_arrays else np.inf
+
     for ichunk, start in enumerate(range(0, n_candidates, chunk_size), start=1):
         end = min(start + chunk_size, n_candidates)
         candidate_idx_chunk = candidate_idx[start:end]
@@ -596,12 +603,19 @@ def compute_uv_direction_weights_healpix(
                 n_chunk,
             )
 
+        reusable_out = (
+            tau_chunk_buf
+            if (tau_chunk_buf is not None and n_chunk == int(chunk_size))
+            else None
+        )
         attenuation_rays = integrate_rays_multi(
             tracer,
             cell_centers_chunk,
             dirs,
             alpha_uv_stack,
-        )[:, :, 0]
+            out=reusable_out,
+            stop_acc0=tau_stop_limit,
+        )[0]
         tau_ext_debug = attenuation_rays.copy() if keep_debug_arrays else None
 
         chi_ext_dir = _attenuation_and_external_mean_inplace_parallel(

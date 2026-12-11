@@ -222,24 +222,29 @@ def _project_tensor_cartesian(
     n_cells = candidate_idx.shape[0]
     n_dirs = directions.shape[0]
     out = np.empty((n_cells, n_dirs), dtype=np.float64)
-    for q in prange(n_cells * n_dirs):
-        cell = q // n_dirs
-        direction = q - cell * n_dirs
+    for cell in prange(n_cells):
         i = candidate_idx[cell, 0]
         j = candidate_idx[cell, 1]
         k = candidate_idx[cell, 2]
-        nx = directions[direction, 0]
-        ny = directions[direction, 1]
-        nz = directions[direction, 2]
-        value = (
-            tensor[i, j, k, 0] * nx * nx
-            + tensor[i, j, k, 1] * ny * ny
-            + tensor[i, j, k, 2] * nz * nz
-            + 2.0 * tensor[i, j, k, 3] * nx * ny
-            + 2.0 * tensor[i, j, k, 4] * nx * nz
-            + 2.0 * tensor[i, j, k, 5] * ny * nz
-        )
-        out[cell, direction] = abs(value)
+        t0 = tensor[i, j, k, 0]
+        t1 = tensor[i, j, k, 1]
+        t2 = tensor[i, j, k, 2]
+        t3_2 = 2.0 * tensor[i, j, k, 3]
+        t4_2 = 2.0 * tensor[i, j, k, 4]
+        t5_2 = 2.0 * tensor[i, j, k, 5]
+        for direction in range(n_dirs):
+            nx = directions[direction, 0]
+            ny = directions[direction, 1]
+            nz = directions[direction, 2]
+            value = (
+                t0 * nx * nx
+                + t1 * ny * ny
+                + t2 * nz * nz
+                + t3_2 * nx * ny
+                + t4_2 * nx * nz
+                + t5_2 * ny * nz
+            )
+            out[cell, direction] = abs(value)
     return out
 
 
@@ -248,37 +253,48 @@ def _project_tensor_spherical(
     candidate_idx: np.ndarray,
     directions: np.ndarray,
     tensor: np.ndarray,
-    theta: np.ndarray,
-    phi: np.ndarray,
+    sin_theta: np.ndarray,
+    cos_theta: np.ndarray,
+    sin_phi: np.ndarray,
+    cos_phi: np.ndarray,
 ) -> np.ndarray:
     n_cells = candidate_idx.shape[0]
     n_dirs = directions.shape[0]
     out = np.empty((n_cells, n_dirs), dtype=np.float64)
-    for q in prange(n_cells * n_dirs):
-        cell = q // n_dirs
-        direction = q - cell * n_dirs
+    for cell in prange(n_cells):
         ir = candidate_idx[cell, 0]
         it = candidate_idx[cell, 1]
         ip = candidate_idx[cell, 2]
-        st = np.sin(theta[it])
-        ct = np.cos(theta[it])
-        sp = np.sin(phi[ip])
-        cp = np.cos(phi[ip])
-        nx = directions[direction, 0]
-        ny = directions[direction, 1]
-        nz = directions[direction, 2]
-        nr = st * cp * nx + st * sp * ny + ct * nz
-        nt = ct * cp * nx + ct * sp * ny - st * nz
-        np_ = -sp * nx + cp * ny
-        value = (
-            tensor[ir, it, ip, 0] * nr * nr
-            + tensor[ir, it, ip, 1] * nt * nt
-            + tensor[ir, it, ip, 2] * np_ * np_
-            + 2.0 * tensor[ir, it, ip, 3] * nr * nt
-            + 2.0 * tensor[ir, it, ip, 4] * nr * np_
-            + 2.0 * tensor[ir, it, ip, 5] * nt * np_
-        )
-        out[cell, direction] = abs(value)
+        st = sin_theta[it]
+        ct = cos_theta[it]
+        sp = sin_phi[ip]
+        cp = cos_phi[ip]
+        t0 = tensor[ir, it, ip, 0]
+        t1 = tensor[ir, it, ip, 1]
+        t2 = tensor[ir, it, ip, 2]
+        t3_2 = 2.0 * tensor[ir, it, ip, 3]
+        t4_2 = 2.0 * tensor[ir, it, ip, 4]
+        t5_2 = 2.0 * tensor[ir, it, ip, 5]
+        st_cp = st * cp
+        st_sp = st * sp
+        ct_cp = ct * cp
+        ct_sp = ct * sp
+        for direction in range(n_dirs):
+            nx = directions[direction, 0]
+            ny = directions[direction, 1]
+            nz = directions[direction, 2]
+            nr = st_cp * nx + st_sp * ny + ct * nz
+            nt = ct_cp * nx + ct_sp * ny - st * nz
+            np_ = -sp * nx + cp * ny
+            value = (
+                t0 * nr * nr
+                + t1 * nt * nt
+                + t2 * np_ * np_
+                + t3_2 * nr * nt
+                + t4_2 * nr * np_
+                + t5_2 * nt * np_
+            )
+            out[cell, direction] = abs(value)
     return out
 
 
@@ -325,12 +341,16 @@ def projected_velocity_gradient_s1(
     if mesh.coord_system == "cartesian":
         return _project_tensor_cartesian(indices, dirs, tensor)
     if mesh.coord_system == "spherical":
+        theta = mesh.centers_f64("theta", "rad")
+        phi = mesh.centers_f64("phi", "rad")
         return _project_tensor_spherical(
             indices,
             dirs,
             tensor,
-            mesh.centers_f64("theta", "rad"),
-            mesh.centers_f64("phi", "rad"),
+            np.ascontiguousarray(np.sin(theta), dtype=np.float64),
+            np.ascontiguousarray(np.cos(theta), dtype=np.float64),
+            np.ascontiguousarray(np.sin(phi), dtype=np.float64),
+            np.ascontiguousarray(np.cos(phi), dtype=np.float64),
         )
     raise ValueError(
         "projected velocity gradients require a spherical or Cartesian mesh, "

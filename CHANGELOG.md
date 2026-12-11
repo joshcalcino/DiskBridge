@@ -68,6 +68,7 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Changed
 
+- Accelerated 3-D spherical/Cartesian HEALPix multi-field ray tracing (`diskbridge.raytracing.{dda,intersections}`), spherical gradient projection (`diskbridge.model.kinematics`), shielding/UV chunk buffers (`diskbridge.chemistry.shielding`), and GOW17 hybrid CO LVG cooling and OpenMP CVODE batch scheduling (`diskbridge.chemistry.models.gow17`, `external/pdr`) without altering physics behavior: closest-approach event-driven cached-`tau` spherical DDA (`p_ca = d x (p0 x d)`, `b^2 = |p0 x d|^2`), compile-time specialized 1-field and 6-field scalar-register kernels, reusable `out=` chunk buffers and exact IEEE-754 `tau >= 750` early-out (`stop_acc0`), equatorial `abs(c) < 1e-12` plane intersection guard (removing even-`nt` double-root cancellation), precomputed boundary squares/trig tables with contiguous TBB packets, canonical `(*mesh_shape, n_fields)` / `(n_fields, n_cells, n_dirs)` layout, fused parallel Sobolev-limit + diagnostic stats, hoisted `Thermo::CoolingCORCell` CO cooling state with per-ray rate reuse, and `schedule(dynamic, 64)` OpenMP load balancing.
 - Extracted pure HEALPix geometry (`SphericalHealpixRayTracer`,
   `CartesianHealpixRayTracer`, `build_healpix_geometry`), spherical surface
   intersections, and multi-field DDA ray integration (`integrate_rays_multi`,
