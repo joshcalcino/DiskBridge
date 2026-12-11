@@ -15,11 +15,6 @@ Reference: ``other_codes/lines.py:radmc3dMolecule`` is consulted for formula
 shape only.
 """
 
-# db-keywords: gow17, nonlte, line-transfer, units, radmc3d, field, io, paths
-# db-role: canonical
-# db-scope: package
-# db-purpose: LAMDA parser and collision-rate helpers for external-population non-LTE.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,7 +23,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit, prange
 
-from diskbridge._constants import C_LIGHT, H_PLANCK, K_B, M_H
+from diskbridge._constants import C_LIGHT, H_PLANCK, K_B
 from diskbridge.radmc3d.colliders import LAMDA_COLLIDER_ID_TO_NAME
 
 
@@ -78,13 +73,6 @@ class MoleculeData:
     collider_names: tuple[str, ...]
     collider_tgrid_K: tuple[np.ndarray, ...]
     collider_down_rates: tuple[np.ndarray, ...]
-
-    @property
-    def m_mol_g(self) -> float:
-        return float(self.molweight) * M_H
-
-    def collider_temperature_bounds(self) -> list[tuple[float, float]]:
-        return [(float(t[0]), float(t[-1])) for t in self.collider_tgrid_K]
 
 
 def parse_lamda_molecule_file(path: str | Path) -> MoleculeData:
@@ -190,37 +178,6 @@ def parse_lamda_molecule_file(path: str | Path) -> MoleculeData:
         collider_tgrid_K=tuple(collider_tgrid_K),
         collider_down_rates=tuple(collider_down_rates),
     )
-
-
-@njit(cache=True)
-def _interp_table(t: float, tgrid: np.ndarray, table: np.ndarray) -> np.ndarray:
-    """Linear interpolation of a (nT, nlev, nlev) table at temperature t.
-
-    Returns a fresh (nlev, nlev) f64 array.
-    """
-    nt = tgrid.shape[0]
-    nlev = table.shape[1]
-    out = np.zeros((nlev, nlev), dtype=np.float64)
-    if t <= tgrid[0]:
-        for u in range(nlev):
-            for l in range(nlev):
-                out[u, l] = table[0, u, l]
-        return out
-    if t >= tgrid[nt - 1]:
-        for u in range(nlev):
-            for l in range(nlev):
-                out[u, l] = table[nt - 1, u, l]
-        return out
-    it = 0
-    for k in range(nt - 1):
-        if tgrid[k] <= t and t < tgrid[k + 1]:
-            it = k
-            break
-    eps = (t - tgrid[it]) / (tgrid[it + 1] - tgrid[it])
-    for u in range(nlev):
-        for l in range(nlev):
-            out[u, l] = (1.0 - eps) * table[it, u, l] + eps * table[it + 1, u, l]
-    return out
 
 
 def stack_collider_tables(

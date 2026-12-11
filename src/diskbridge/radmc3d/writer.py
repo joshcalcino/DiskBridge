@@ -5,13 +5,8 @@ and writes the necessary RADMC-3D input files, handling unit conversion
 from Pint Quantities to CGS units.
 """
 
-# db-keywords: config, units, radmc3d, model, mesh, field, io, serialization
-# db-role: canonical
-# db-scope: package
-# db-purpose: RADMC-3D input file writer for DiskBridge Models.
-
 from __future__ import annotations
-from typing import TYPE_CHECKING, Optional, List, Tuple
+from typing import TYPE_CHECKING, Optional, List
 from pathlib import Path
 import numpy as np
 
@@ -35,8 +30,6 @@ from diskbridge.model.microturbulence import MICROTURBULENCE_FIELD, ensure_micro
 from diskbridge.model.stellar import accretion_hotspot
 from diskbridge.utils import sha256_radmc3d_vector_binp
 
-# db-keywords: radmc3d
-# db-role: canonical
 class RadWriter:
     """Write RADMC-3D input files from a DiskBridge Model.
     
@@ -89,11 +82,6 @@ class RadWriter:
         # canonicalize phi at load time so this fallback is not normally used.
         nphi = int(mesh.ncell("phi") or 0)
         return np.linspace(0.0, 2.0 * np.pi, nphi + 1)
-
-    @staticmethod
-    def radmc_spherical_phi_centers_rad(mesh) -> np.ndarray:
-        edges = RadWriter.radmc_spherical_phi_edges_rad(mesh)
-        return 0.5 * (edges[:-1] + edges[1:])
 
     @staticmethod
     def flatten_scalar_to_radmc_order(mesh, arr3d: np.ndarray) -> np.ndarray:
@@ -823,14 +811,6 @@ class RadWriter:
                 threads=kwargs.get("setthreads"),
                 executable=executable,
             )
-    
-    def _ensure_isrf_file(self, path: Path) -> Path:
-        if path.is_file():
-            return path
-        raise FileNotFoundError(
-            "ISRF.dat not found. DiskBridge does not download this file at runtime. "
-            f"Expected to find it at: {path}"
-        )
     
     def _planck_B_nu(self, nu_hz: np.ndarray, T: float) -> np.ndarray:
         nu = np.asarray(nu_hz, dtype=float)

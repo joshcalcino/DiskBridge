@@ -1,10 +1,5 @@
 """Plot HEALPix column maps seen by one cell in the wedge validation."""
 
-# db-keywords: shielding, healpix-columns, validation, plotting, model, mesh
-# db-role: validation
-# db-scope: validation
-# db-purpose: HEALPix central-cell column diagnostics for the Cartesian wedge validation.
-
 from __future__ import annotations
 
 import argparse
@@ -253,8 +248,6 @@ def run_healpix_center_map(
             },
             nside=int(nside),
             candidate_mask=candidate_mask,
-            progress_chunks=None,
-            cache_dir=None,
         )
         if int(candidate_idx.shape[0]) != 1:
             raise RuntimeError(f"Expected one candidate cell, got {int(candidate_idx.shape[0])}")

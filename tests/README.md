@@ -23,16 +23,20 @@ pytest tests and must not receive pytest wrappers.
 ```text
 tests/
   README.md
+  conftest.py
   test_public_api.py
   chemistry/
   model/
   radmc3d/
   reference/
+  visualization/
 ```
 
-- `chemistry/`: GOW17, shielding, and chemistry behavior tests.
-- `model/`: model object, field, mesh, and mask behavior tests.
+- `conftest.py` (and `chemistry/conftest.py`, `radmc3d/conftest.py`): shared fixtures for tiny synthetic meshes/models, GOW17 batch/RHS kwargs, and binary RADMC-3D test files.
+- `chemistry/`: GOW17, shielding rays, Visser tables, UV weights, and chemistry behavior tests.
+- `model/`: model object, field, mesh, dust, kinematics, and mask behavior tests.
 - `radmc3d/`: RADMC-3D writer/reader, UV product, dust, radiation, and line-transfer tests.
+- `visualization/`: composable Pint/Matplotlib extraction, scale, plot, and FITS visualization tests.
 - `reference/`: machine-readable data consumed by pytest.
 
 Reusable production code belongs in `src/diskbridge/` and may have direct

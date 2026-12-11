@@ -1,10 +1,5 @@
 """Shared gas-velocity, velocity-gradient, and molecular line-width helpers."""
 
-# db-keywords: model, field, coordinates, line-transfer, gow17, gas-temperature, kinematics, velocity-gradient, co-cooling
-# db-role: canonical
-# db-scope: package
-# db-purpose: Shared Cartesian gas velocity and molecular Doppler-width conventions.
-
 from __future__ import annotations
 
 import numpy as np

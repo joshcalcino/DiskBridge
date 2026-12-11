@@ -1,23 +1,16 @@
 """
 Physical and model constants for DiskBridge.
 
-This module loads all constants from config.toml at import time and converts
-them to CGS floats for use in numerical code (especially Numba kernels).
+This module loads constants from the Pint unit registry (populated from
+``config.toml``) and model parameters from ``config.toml``, converting them to
+plain CGS floats for numerical code and Numba kernels.
 
 Constants are organized into sections:
 - Physical constants (from Pint registry)
-- Astronomical constants (from config)
+- Astronomical constants (from Pint registry definitions)
 - Common chemistry parameters (shared across models)
 - Model-specific parameters (pinte_switches, layered_column_switches)
-
-Users can override defaults by calling diskbridge.load_config(path) before
-importing this module.
 """
-
-# db-keywords: config, units, chemistry, radmc3d, model
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package constants loaded from configuration and units.
 
 from __future__ import annotations
 
@@ -27,17 +20,15 @@ from diskbridge._config import get_config
 _cfg = get_config()
 
 # =============================================================================
-# PHYSICAL CONSTANTS (from Pint registry - not overridable)
-# All converted to CGS base units as floats for Numba compatibility
+# PHYSICAL CONSTANTS (from Pint built-ins & custom m_H - CGS floats for Numba)
 # =============================================================================
 
-K_B = units('k_B').to_base_units().magnitude           # erg/K (1.381e-16)
-M_H = units('m_H').to_base_units().magnitude           # g (1.674e-24)
-C_LIGHT = units('c').to_base_units().magnitude         # cm/s (2.998e10)
-H_PLANCK = units('h').to_base_units().magnitude        # erg*s (6.626e-27)
-EV_TO_ERG = units('eV').to('erg').magnitude            # erg/eV (1.602e-12)
-SIGMA_SB = units('sigma_SB').to_base_units().magnitude # erg/(cm^2 s K^4)
-G_GRAV = units('G').to_base_units().magnitude          # cm^3/(g s^2)
+K_B = units("boltzmann_constant").to_base_units().magnitude                  # erg/K
+M_H = units("m_H").to_base_units().magnitude                                 # g
+C_LIGHT = units("speed_of_light").to_base_units().magnitude                  # cm/s
+H_PLANCK = units("planck_constant").to_base_units().magnitude                # erg*s
+SIGMA_SB = units("stefan_boltzmann_constant").to_base_units().magnitude      # erg/(cm^2 s K^4)
+G_GRAV = units("newtonian_constant_of_gravitation").to_base_units().magnitude  # cm^3/(g s^2)
 
 # Draine ISRF UV energy density (erg/cm^3)
 # Reference: Draine 1978, ApJS, 36, 595
@@ -53,21 +44,14 @@ U_DRAINE = 9.0e-14
 MMP83_IR_TABLE = "MMP83_IR.dat"
 
 # =============================================================================
-# ASTRONOMICAL CONSTANTS (from config)
+# ASTRONOMICAL CONSTANTS (CGS float values from Pint built-ins & custom units)
 # =============================================================================
 
-_astro = _cfg['astronomical']
-SOLAR_MASS = Quantity(_astro['solar_mass']).to_base_units().magnitude        # g
-SOLAR_RADIUS = Quantity(_astro['solar_radius']).to_base_units().magnitude    # cm
-SOLAR_LUMINOSITY = Quantity(_astro['solar_luminosity']).to_base_units().magnitude  # erg/s
-SOLAR_TEMPERATURE = Quantity(_astro['solar_temperature']).to_base_units().magnitude  # K
-EARTH_MASS = Quantity(_astro['earth_mass']).to_base_units().magnitude        # g
-EARTH_RADIUS = Quantity(_astro['earth_radius']).to_base_units().magnitude    # cm
-JUPITER_MASS = Quantity(_astro['jupiter_mass']).to_base_units().magnitude    # g
-JUPITER_RADIUS = Quantity(_astro['jupiter_radius']).to_base_units().magnitude  # cm
-PARSEC = Quantity(_astro['parsec']).to_base_units().magnitude                # cm
-AU = Quantity(_astro['au']).to_base_units().magnitude                        # cm
-T_CMB = Quantity(_astro['T_cmb']).to_base_units().magnitude                  # K
+SOLAR_MASS = units("solar_mass").to_base_units().magnitude              # g
+SOLAR_RADIUS = units("solar_radius").to_base_units().magnitude          # cm
+SOLAR_LUMINOSITY = units("solar_luminosity").to_base_units().magnitude  # erg/s
+AU = units("au").to_base_units().magnitude                              # cm
+T_CMB = 2.725                                                           # K
 
 # =============================================================================
 # COMMON CHEMISTRY PARAMETERS (shared across all chemistry models)

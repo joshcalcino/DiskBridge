@@ -4,10 +4,6 @@ The machine-readable reference is copied from
 ``other_codes/pdr/out_example_simple``. The full two-density comparison and
 diagnostic plots live in ``validation/gow17_fig2``.
 """
-# db-keywords: shielding, uv-products, photodesorption, gow17, gas-temperature, validation, config, units, radmc3d, chemistry, model, mesh
-# db-role: validation
-# db-scope: test
-# db-purpose: Regression test for GOW17 PDR chemistry against reference slab data.
 
 from __future__ import annotations
 

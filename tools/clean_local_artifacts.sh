@@ -87,12 +87,12 @@ printf '%s\n' "$SAFE_PATHS" | while IFS= read -r target; do
   remove_path "$target"
 done
 
-find . -type d -name '__pycache__' -print | while IFS= read -r target; do
+find . -path './.git' -prune -o -type d -name '__pycache__' -print | while IFS= read -r target; do
   [ -n "$target" ] || continue
   remove_path "$target"
 done
 
-find . \( -name '.DS_Store' -o -name '._*' \) -print | while IFS= read -r target; do
+find . -path './.git' -prune -o \( -name '.DS_Store' -o -name '._*' \) -print | while IFS= read -r target; do
   [ -n "$target" ] || continue
   remove_path "$target"
 done

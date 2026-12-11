@@ -185,9 +185,9 @@ When cleaning or reviewing tests, classify each test as:
 Run the smallest relevant pytest command, for example:
 
 ```bash
-pytest -q tests/test_uv_products.py
-pytest -q tests/test_gow17_config.py
-pytest -q tests/test_soft_joos_weight.py
+pytest -q tests/radmc3d/test_uv_products.py
+pytest -q tests/chemistry/test_gow17_config.py
+pytest -q tests/model/test_masks.py
 ```
 
 If unsure, run:

@@ -1,10 +1,5 @@
 """Shared helper functions for DiskBridge internals."""
 
-# db-keywords: hashing, io, arrays, radmc3d
-# db-role: canonical
-# db-scope: package
-# db-purpose: Shared helper functions for file, array, and RADMC binary fingerprints.
-
 from __future__ import annotations
 
 import hashlib

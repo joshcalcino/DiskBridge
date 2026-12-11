@@ -1,14 +1,8 @@
 """End-to-end smoke test for the HEALPix non-LTE external-population driver."""
 
-# db-keywords: healpix-columns, nonlte, line-transfer, gas-temperature, validation, config, units, radmc3d, model, mesh, field
-# db-role: validation
-# db-scope: test
-# db-purpose: End-to-end smoke test for the HEALPix non-LTE external-population driver.
-
 from __future__ import annotations
 
 from dataclasses import replace
-import inspect
 import json
 import shutil
 from pathlib import Path
@@ -476,12 +470,3 @@ def test_prepare_external_population_run_and_validation(
     staged_manifest.write_text(json.dumps(manifest_payload))
     with pytest.raises(ValueError, match="does not record molecule_sha256"):
         validate_external_population_run(work, species="co")
-
-
-def test_external_population_apis_do_not_accept_local_molecule_files() -> None:
-    assert "molecule_file" not in inspect.signature(
-        solve_and_write_healpix_levelpop
-    ).parameters
-    assert "molecule_file" not in inspect.signature(
-        prepare_external_population_line_run
-    ).parameters

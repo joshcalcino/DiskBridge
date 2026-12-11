@@ -12,18 +12,11 @@ RADMC3DWriter for that. This separation mirrors the radmc3dPy structure
 where data (reading), setup (writing), and models (high-level) are separate.
 """
 
-# db-keywords: uv-products, line-transfer, gas-temperature, config, units, radmc3d, model, mesh, field
-# db-role: canonical
-# db-scope: package
-# db-purpose: RADMC-3D model wrapper for molecular line radiative transfer.
-
 from __future__ import annotations
 from typing import TYPE_CHECKING, Optional, Tuple, Sequence
 from pathlib import Path
 import hashlib
 import numpy as np
-import shutil
-import datetime
 
 if TYPE_CHECKING:
     from diskbridge.model.core import Model
@@ -33,6 +26,7 @@ from diskbridge._units import Quantity, units
 from diskbridge.model.field import Field
 from diskbridge._config import get_config
 from diskbridge.model.utils import field_data_as_order
+from diskbridge.utils import sha256_file as file_sha256
 from .data import RadData
 from .cache import (build_mesh_cache_context, build_dust_opacity_cache_context,
                     should_use_cache, find_cached_output)
@@ -43,7 +37,6 @@ from .uv_products import (
     compute_chi_broad,
     compute_uv_products,
     default_isrf_path,
-    file_sha256,
     uv_product_schema,
     uv_product_schema_hash,
     uv_product_edges_from_specs,
@@ -52,16 +45,11 @@ from .uv_products import (
 from .writer import RadWriter
 import diskbridge 
 
-C_LIGHT = units('c')
-M_H = units('m_H')
-SIGMA_SB = units('sigma_SB')
+C_LIGHT = units("c")
+M_H = units("m_H")
 
-from diskbridge._constants import (
-    EPS_CHI,
-    LOG_CHI_OVER_NH_PDISS,
-)
+from diskbridge._constants import EPS_CHI
 
-U_DRAINE = Quantity(9.0e-14, 'erg/cm^3')
 RADMC_PHOTON_COUNT_MAX = int(np.iinfo(np.int32).max)
 DUST_TEMPERATURE_WEIGHTING = "all_grain_projected_area"
 
@@ -197,8 +185,6 @@ class RadModel:
         self.nH: Optional[Quantity] = None
         self.theta_co: Optional[Quantity] = None
         self.chi_eff: Optional[Quantity] = None
-        self.k_diss_co: Optional[Quantity] = None
-        self.tau_diss_co: Optional[Quantity] = None
         
         self.nco_gas: Optional[Quantity] = None
         self.nco_ice: Optional[Quantity] = None
@@ -214,8 +200,6 @@ class RadModel:
         
         self.inputs_dir = self.model_dir / 'radmc3d_inputs'
         self.outputs_dir = self.model_dir / 'radmc3d_outputs'
-        
-        self._active_symlinks: list[Path] = []
         self._inherit_canonical_rt_fields()
 
     def _inherit_canonical_rt_fields(self) -> None:
@@ -416,70 +400,6 @@ class RadModel:
             )
 
         return wavelengths_um, shell_spec
-
-    def write_effective_external_source(
-        self,
-        wavelengths_um: np.ndarray,
-        spectrum: np.ndarray,
-        output_dir: Path,
-        require_coverage: bool = True,
-    ) -> Path:
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        wav_path = output_dir / 'wavelength_micron.inp'
-        if not wav_path.exists():
-            raise FileNotFoundError(f"Missing wavelength grid file: {wav_path}")
-
-        with open(wav_path, 'r') as f:
-            n = int(f.readline().strip())
-            wav_um = np.array([float(f.readline().strip()) for _ in range(n)], dtype=float)
-
-        wav_in = np.asarray(wavelengths_um, dtype=float)
-        spec_in = np.asarray(spectrum, dtype=float)
-        if wav_in.ndim != 1 or spec_in.ndim != 1:
-            raise ValueError("wavelengths_um and spectrum must be 1D")
-        if wav_in.size != spec_in.size:
-            raise ValueError("wavelengths_um and spectrum must have same length")
-        if wav_in.size < 2:
-            raise ValueError("wavelengths_um must contain at least 2 points")
-
-        sort_idx = np.argsort(wav_in)
-        wav_in = wav_in[sort_idx]
-        spec_in = spec_in[sort_idx]
-
-        if require_coverage:
-            if wav_in[0] > wav_um[0] or wav_in[-1] < wav_um[-1]:
-                raise ValueError(
-                    "Effective external spectrum does not cover wavelength_micron.inp: "
-                    "spec=[%.6g, %.6g] um, grid=[%.6g, %.6g] um" % (float(wav_in[0]), float(wav_in[-1]), float(wav_um[0]), float(wav_um[-1]))
-                )
-
-        if np.any(spec_in <= 0.0):
-            raise ValueError("loglog interpolation requires strictly positive spectrum values")
-
-        if wav_in.size == wav_um.size and np.allclose(wav_in, wav_um, rtol=0.0, atol=0.0):
-            spec_out = spec_in
-        else:
-            spec_out = np.exp(
-                np.interp(
-                    np.log(wav_um),
-                    np.log(wav_in),
-                    np.log(spec_in),
-                )
-            )
-
-        ext_path = output_dir / 'external_source.inp'
-        with open(ext_path, 'w') as f:
-            f.write('2\n')
-            f.write(f"{wav_um.size}\n")
-            for w in wav_um:
-                f.write(f"{w:13.6e}\n")
-            for val in spec_out:
-                f.write(f"{float(val):13.6e}\n")
-
-        logger.info(f"Wrote external_source.inp file: {ext_path}")
-        return ext_path
 
     def ensure_inherited_uv_external_source(
         self,
@@ -836,8 +756,6 @@ class RadModel:
         )
         return sigma_q
 
-    # db-keywords: dust-gas-coupling, gas-temperature, dust, radmc3d
-    # db-role: canonical
     def compute_gas_dust_surface_area_coupling(self) -> tuple[Quantity, Quantity]:
         """Compute projected area per H and the all-grain effective temperature.
 
@@ -1009,15 +927,10 @@ class RadModel:
             )
         )
 
-        candidate_counts = []
-        candidate_fractions = []
-
         return {
             "bin_edges": edges,
             "hist": hist,
             "total_cells": int(total),
-            "candidate_counts": np.array(candidate_counts, dtype=int),
-            "candidate_fractions": np.array(candidate_fractions, dtype=float),
         }
     
     def compute_temperature(
@@ -1607,8 +1520,6 @@ class RadModel:
         segmented_final_nphot_multiplier: Optional[float] = None,
         segmented_full_nphot_retry: Optional[bool] = None,
         force: bool = False,
-        diagnostic_plots: bool = False,
-        plots_dir: Optional[str | Path] = None,
     ) -> dict:
         """Run segmented dust-temperature and UV-field RADMC-3D calculations.
 
@@ -1635,13 +1546,6 @@ class RadModel:
             final-budget UV estimator and retry split selection.
         force : bool, optional
             Recompute outputs even when cached outputs are available.
-        diagnostic_plots : bool, optional
-            Whether to write diagnostic plots after the merged fields are
-            built. When enabled, writes merged plots plus per-segment plots
-            under ``plots_dir / "segments"``.
-        plots_dir : str or pathlib.Path, optional
-            Diagnostic plot directory. Defaults to
-            ``model_dir / "plots" / "segmented_rt"``.
 
         Returns
         -------
@@ -1662,8 +1566,6 @@ class RadModel:
             segmented_final_nphot_multiplier=segmented_final_nphot_multiplier,
             segmented_full_nphot_retry=segmented_full_nphot_retry,
             force=force,
-            diagnostic_plots=diagnostic_plots,
-            plots_dir=plots_dir,
         )
 
         self.dust_temperature = out.get('temperature')
@@ -1675,23 +1577,8 @@ class RadModel:
             self.radiation_mode = "local_chi"
         return out
 
-    def load_segmented_rt_outputs(
-        self,
-        *,
-        diagnostic_plots: bool = False,
-        plots_dir: Optional[str | Path] = None,
-    ) -> dict:
+    def load_segmented_rt_outputs(self) -> dict:
         """Load existing segmented RT outputs without running RADMC-3D.
-
-        Parameters
-        ----------
-        diagnostic_plots : bool, optional
-            Whether to write diagnostic plots after the merged fields are
-            built. When enabled, writes merged plots plus per-segment plots
-            under ``plots_dir / "segments"``.
-        plots_dir : str or pathlib.Path, optional
-            Diagnostic plot directory. Defaults to
-            ``model_dir / "plots" / "segmented_rt"``.
 
         Returns
         -------
@@ -1701,10 +1588,7 @@ class RadModel:
         from diskbridge.radmc3d.segmented import SegmentedRadRunner
 
         runner = SegmentedRadRunner(self.model, self.model_dir)
-        out = runner.load_segmented_rt_outputs(
-            diagnostic_plots=diagnostic_plots,
-            plots_dir=plots_dir,
-        )
+        out = runner.load_segmented_rt_outputs()
 
         self.dust_temperature = out.get("temperature")
         self.chi = out.get("chi")
@@ -1955,29 +1839,3 @@ class RadModel:
             return self.ensure_chi()
 
         raise KeyError(name)
-    
-    def _organize_output(
-        self,
-        output_dir: Path,
-        files: list[str],
-        command: str
-    ) -> None:
-        """Organize RADMC-3D output files into a directory."""
-        for fname in files:
-            src = self.model_dir / fname
-            if src.exists():
-                dst = output_dir / fname
-                shutil.move(str(src), str(dst))
-                logger.debug(f"Moved {fname} -> {output_dir}")
-        
-        params_file = self.model_dir / 'params.txt'
-        if params_file.exists():
-            dst_params = output_dir / 'params.txt'
-            shutil.copy2(str(params_file), str(dst_params))
-            
-            with open(dst_params, 'a') as f:
-                f.write('\n# --- Run metadata (auto-generated) ---\n')
-                f.write(f'timestamp = {datetime.datetime.now().isoformat()}\n')
-                f.write(f'radmc3d_command = {command}\n')
-            
-            logger.debug(f"Copied params.txt -> {output_dir}")

@@ -1,8 +1,3 @@
-# db-keywords: config, units, model, mesh, field, arrays
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for config, units, model, mesh.
-
 from __future__ import annotations
 
 from typing import Any
@@ -16,20 +11,6 @@ from diskbridge.model.field import Field
 MICROTURBULENCE_FIELD = "microturbulence"
 DISK_WEIGHT_FIELD = "disk_weight"
 SPATIALLY_CONSTANT_ATTR = "spatially_constant"
-
-
-def microturbulence_spatially_constant(model) -> bool:
-    """Return whether the canonical microturbulence field is spatially constant."""
-    if model.gas is None or MICROTURBULENCE_FIELD not in model.gas:
-        raise KeyError("model.gas['microturbulence'] is missing")
-
-    value = model.gas[MICROTURBULENCE_FIELD].attrs.get(SPATIALLY_CONSTANT_ATTR)
-    if not isinstance(value, (bool, np.bool_)):
-        raise ValueError(
-            "model.gas['microturbulence'] is missing boolean "
-            f"{SPATIALLY_CONSTANT_ATTR!r} metadata"
-        )
-    return bool(value)
 
 
 def ensure_microturbulence_field(

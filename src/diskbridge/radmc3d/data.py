@@ -8,11 +8,6 @@ The class is separate from the writer functionality, providing clean separation
 between input (writer) and output (data reader) operations.
 """
 
-# db-keywords: gas-temperature, units, radmc3d, model, mesh, field, io, files
-# db-role: helper
-# db-scope: package
-# db-purpose: RADMC-3D data reader class.
-
 from __future__ import annotations
 from typing import TYPE_CHECKING, Optional, Tuple
 from pathlib import Path
@@ -264,10 +259,6 @@ class RadData:
         Reference to the DiskBridge model
     model_dir : Path
         Directory containing RADMC-3D files
-    rhodust : Quantity or None
-        Dust density in g/cm^3
-    rhogas : Quantity or None
-        Gas density in g/cm^3
     gastemp : Quantity or None
         Gas temperature in K
     gasvel : Quantity or None
@@ -276,8 +267,6 @@ class RadData:
         Microturbulence in cm/s
     ndens_mol : Quantity or None
         Molecular number density in molecules/cm^3
-    mean_intensity : Quantity or None
-        Mean intensity field in erg/s/cm^2/Hz/sr
         
     Examples
     --------
@@ -311,30 +300,10 @@ class RadData:
         self.model_dir = Path(model_dir)
         
         # Storage for RADMC-3D output data
-        self.rhodust: Optional[Quantity] = None
-        self.rhogas: Optional[Quantity] = None
         self.gastemp: Optional[Quantity] = None
         self.gasvel: Optional[Quantity] = None
         self.vturb: Optional[Quantity] = None
         self.ndens_mol: Optional[Quantity] = None
-        self.mean_intensity: Optional[Quantity] = None
-    
-    def _isBinary(self, fname: str | Path) -> bool:
-        """Check if a file is in binary format.
-        
-        Parameters
-        ----------
-        fname : str or Path
-            File path to check
-            
-        Returns
-        -------
-        bool
-            True if binary format, False otherwise
-        """
-        fname_str = str(fname)
-        ext = fname_str[-5:] if len(fname_str) >= 5 else fname_str
-        return ext in ['.binp', '.bdat', '.bout']
     
     def _getMeshShape(self) -> Tuple[int, int, int]:
         """Get mesh dimensions in RADMC-3D order.
@@ -413,11 +382,6 @@ class RadData:
     def _read_vector_data(self, fpath: Path) -> np.ndarray:
         return self._readVectorFieldBinary(fpath)
 
-    def read_binary_field(self, fname: str | Path, *, components: int) -> tuple[np.ndarray, int]:
-        """Read a RADMC-3D ``.binp`` field without reshaping it."""
-
-        return read_radmc_binp_field(fname, components=components)
-
     def _reshape_scalar_to_mesh(self, data: np.ndarray) -> np.ndarray:
         nx, ny, nz = self._getMeshShape()
         return data.reshape((nx, ny, nz), order='F')
@@ -440,15 +404,6 @@ class RadData:
             [by_cell[:, i].reshape((nx, ny, nz), order='F') for i in range(3)],
             axis=-1,
         )
-
-    def _select_dust_species(self, data: np.ndarray, ispec: int, field_name: str) -> np.ndarray:
-        if data.ndim == 2:
-            if not isinstance(ispec, (int, np.integer)):
-                ispec = int(ispec)
-            return data[ispec, :]
-        if data.ndim == 1:
-            return data
-        raise ValueError(f"Unexpected {field_name} data shape: {data.shape}")
     
     def readDustTemp(self, fname: Optional[str | Path] = None) -> Quantity:
         """Read every dust species from binary RADMC-3D output.
@@ -519,42 +474,6 @@ class RadData:
                    f"T_min={np.min(temp):.2f} K, T_max={np.max(temp):.2f} K")
         
         return self.gastemp
-    
-    def readDustDens(self, fname: Optional[str | Path] = None, ispec: int = 0) -> Quantity:
-        """Read dust density from RADMC-3D input file.
-        
-        Parameters
-        ----------
-        fname : str or Path, optional
-            Filename to read (default: auto-detect dust_density)
-        ispec : int, optional
-            Dust species index (default: 0)
-            
-        Returns
-        -------
-        Quantity
-            Dust density in g/cm^3
-            
-        Raises
-        ------
-        FileNotFoundError
-            If no dust density file is found
-        """
-        fpath = self._resolve_data_file(
-            fname=fname,
-            basename='dust_density',
-            missing_message="No dust_density file found",
-        )
-
-        data = self._read_scalar_data(fpath)
-        dens_1d = self._select_dust_species(data, ispec=ispec, field_name='dust density')
-        dens = self._reshape_scalar_to_mesh(dens_1d)
-        
-        self.rhodust = Quantity(dens, 'g/cm**3')
-        
-        logger.info(f"Read dust density from {fpath}: shape={dens.shape}")
-        
-        return self.rhodust
     
     def readGasVel(self, fname: Optional[str | Path] = None) -> Quantity:
         """Read gas velocity from RADMC-3D input file.
@@ -657,39 +576,6 @@ class RadData:
         logger.info(f"Read molecular number density from {fpath}: shape={ndens.shape}")
         
         return self.ndens_mol
-    
-    def readMeanIntensity(self, fname: Optional[str | Path] = None) -> Quantity:
-        """Read mean intensity from RADMC-3D output.
-        
-        Parameters
-        ----------
-        fname : str or Path, optional
-            Filename to read (default: auto-detect mean_intensity)
-            
-        Returns
-        -------
-        Quantity
-            Mean intensity in erg/s/cm^2/Hz/sr
-            
-        Raises
-        ------
-        FileNotFoundError
-            If no mean intensity file is found
-        """
-        fpath = self._resolve_data_file(
-            fname=fname,
-            basename='mean_intensity',
-            missing_message="No mean_intensity file found",
-        )
-
-        data = self._read_scalar_data(fpath)
-        intensity = self._reshape_scalar_to_mesh(data)
-        
-        self.mean_intensity = Quantity(intensity, 'erg/(s*cm**2*Hz*sr)')
-        
-        logger.info(f"Read mean intensity from {fpath}: shape={intensity.shape}")
-        
-        return self.mean_intensity
 
     @staticmethod
     def _read_n_floats_from_text(f, n: int) -> np.ndarray:

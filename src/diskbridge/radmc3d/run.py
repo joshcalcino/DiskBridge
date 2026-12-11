@@ -4,11 +4,6 @@ This module provides utilities for managing the symlink context needed for
 RADMC-3D runs and executing RADMC-3D commands with proper logging.
 """
 
-# db-keywords: radmc3d, model, mesh, field, io, serialization
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: RADMC-3D execution context and runner utilities.
-
 from __future__ import annotations
 from pathlib import Path
 import json
@@ -90,36 +85,6 @@ class SymlinkContext:
         """Clean up symlinks."""
         cleanup_symlink_paths(self._active_symlinks)
         return False
-    
-    def add_symlink(self, source: Path, target: Optional[Path] = None) -> None:
-        """Add an additional symlink during the context.
-        
-        Parameters
-        ----------
-        source : Path
-            Source file to link to
-        target : Path, optional
-            Target symlink path (default: model_dir / source.name)
-        """
-        import os
-        
-        if target is None:
-            target = self.model_dir / source.name
-        
-        if not source.exists():
-            logger.warning(f"Source file does not exist: {source}")
-            return
-        
-        if target.is_symlink() and target.resolve() == source.resolve():
-            self._active_symlinks.append(target)
-            return
-        
-        if target.exists() or target.is_symlink():
-            target.unlink()
-        
-        os.symlink(str(source.resolve()), str(target))
-        self._active_symlinks.append(target)
-        logger.debug(f"Created symlink: {target} -> {source}")
 
 
 def run_radmc3d(

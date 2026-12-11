@@ -1,10 +1,5 @@
 """Tests for conservative and parameterized radial dust distributions."""
 
-# db-keywords: dust, model, arrays, coordinates, units
-# db-role: validation
-# db-scope: test
-# db-purpose: Protect radial drift signs, diffusion, and mass conservation.
-
 import numpy as np
 import pytest
 from scipy.integrate import quad
@@ -747,7 +742,7 @@ def test_radial_amax_retains_each_grains_integrated_vertical_profile():
         reference_radius=Quantity(25.0, "au"),
     )
     radius = model.mesh.centers("r").to("cm")
-    omega = (units("G") * model.variables["mstar"] / radius**3)**0.5
+    omega = (units("newtonian_constant_of_gravitation") * model.variables["mstar"] / radius**3)**0.5
     sound_speed = (units("k_B") * Quantity(10.0, "K") / (2.35 * units("m_H")))**0.5
     gas_height = sound_speed / omega
     theta_edges = model.mesh.edges("theta").to("radian").magnitude

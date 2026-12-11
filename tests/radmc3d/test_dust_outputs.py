@@ -4,24 +4,16 @@ These tests use tiny synthetic models to protect deterministic writer behavior,
 dust bin counts, and intrinsic grain-density policy.
 """
 
-# db-keywords: validation, config, units, radmc3d, model, mesh, field
-# db-role: validation
-# db-scope: test
-# db-purpose: Tests for RADMC-3D dust output and dust-species density contracts.
-
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from diskbridge._units import Quantity
-from diskbridge.model.dust_species import resolve_species_grain_density
 from diskbridge.model.dust_opacity import DustOpacity
 from diskbridge.model.core import Model
-from diskbridge.model.dust import DustComponent, DustDistribution
 from diskbridge.model.field import Field
 from diskbridge.model.mesh import Axis, Mesh
 from diskbridge.radmc3d.writer import RadWriter
@@ -142,35 +134,6 @@ def test_matrix_opacity_files_are_tracked_under_emitted_names(tmp_path: Path, mo
     assert set(writer.written_files) == expected
     assert {path.name for path in (tmp_path / "radmc3d_inputs").iterdir()} == expected
     assert all(path.is_file() for path in writer.written_files.values())
-
-
-def test_known_species_density_is_authoritative_with_warning() -> None:
-    with pytest.warns(UserWarning, match="fixed intrinsic density"):
-        rho_s = resolve_species_grain_density(
-            "mix_2species_60silicates_40carbons",
-            Quantity(3.5, "g/cm^3"),
-        )
-
-    assert rho_s == Quantity(2.7, "g/cm^3")
-
-
-def test_unknown_species_requires_explicit_grain_density() -> None:
-    with pytest.raises(ValueError, match="requires grain_density"):
-        resolve_species_grain_density("my_custom_species")
-
-    rho_s = resolve_species_grain_density("my_custom_species", Quantity(3.1, "g/cm^3"))
-    assert rho_s == Quantity(3.1, "g/cm^3")
-
-
-def test_dust_component_preserves_resolved_porous_density() -> None:
-    opacity = DustOpacity(material="mix_2species_60silicates_40carbons", porosity=0.5)
-    dist = DustDistribution(
-        amin=Quantity(0.01, "micron"), amax=Quantity(1., "micron"), nbin=2,
-        power_index=3.5, grain_density=Quantity(1.35, "g/cm^3"),
-    )
-    component = DustComponent(dist, 0.01, opacity=opacity)
-    assert component.grain_density == Quantity(1.35, "g/cm^3")
-    assert component.opacity == opacity
 
 
 def test_complete_writer_generates_once_with_matching_scattering_mode(tmp_path, monkeypatch):

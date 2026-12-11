@@ -1,13 +1,8 @@
-# db-keywords: gow17, config, model, io, serialization, paths
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for gow17, config, model, io.
-
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, MutableMapping, Union, Tuple
-import toml
+import tomllib
+from typing import Any, MutableMapping, Tuple, Union
 
 CONFIG_FILE = Path(__file__).parent / "config.toml"
 
@@ -26,63 +21,32 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 def read_config(filename: Union[str, Path, None] = None) -> MutableMapping[str, Any]:
-    """Read config file (TOML). If None, use the package's default config.toml."""
-    if filename is None:
-        filename = CONFIG_FILE
-    return toml.load(filename)
+    """Read a TOML configuration file.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path, optional
+        Path to a TOML config file. If ``None``, reads the package's bundled
+        ``config.toml``.
+
+    Returns
+    -------
+    dict
+        Parsed configuration mapping.
+    """
+    path = CONFIG_FILE if filename is None else Path(filename)
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
 
 
 def get_config() -> MutableMapping[str, Any]:
-    """Get the cached configuration. Loads default config on first call."""
+    """Return the cached default configuration, loading it on first call."""
     global _config_cache
     if _config_cache is None:
         _config_cache = read_config(CONFIG_FILE)
     return _config_cache
 
 
-def load_config(user_config_path: Union[str, Path]) -> None:
-    """Load a user config file that overrides package defaults.
-    
-    Must be called before importing other diskbridge modules that use constants.
-    User config only needs to specify values that differ from defaults.
-    
-    Parameters
-    ----------
-    user_config_path : str or Path
-        Path to user's config.toml file
-        
-    Raises
-    ------
-    RuntimeError
-        If config has already been loaded by another module
-        
-    Examples
-    --------
-    >>> import diskbridge
-    >>> diskbridge.load_config('/path/to/my_config.toml')
-    >>> from diskbridge.chemistry import run_chemistry  # Now uses merged config
-    """
-    global _config_cache
-    if _config_cache is not None:
-        raise RuntimeError(
-            "Configuration already loaded. Call load_config() before importing "
-            "other diskbridge modules (e.g., before 'from diskbridge import ...')."
-        )
-    
-    base_config = read_config(CONFIG_FILE)
-    user_config = read_config(user_config_path)
-    _config_cache = _deep_merge(base_config, user_config)
-
-
-def write_config(filename: Union[str, Path]) -> None:
-    """Write a copy of the package default config.toml to the given path."""
-    config = read_config()
-    with open(filename, mode="w") as f:
-        toml.dump(config, f)
-
-
-# db-keywords: config
-# db-role: canonical
 def resolve_model_config(
     config_path: Tuple[str, ...],
     overrides: Union[dict, None] = None,

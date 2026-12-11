@@ -1,17 +1,11 @@
-# db-keywords: gow17, nonlte, line-transfer, gas-temperature, config, radmc3d, mesh, field, io
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for gow17, nonlte, line-transfer, gas-temperature.
-
 from __future__ import annotations
 
 from pathlib import Path
-import json
 
 import numpy as np
 
 from .config import NonLTELineTransferConfig, SpeciesLineConfig
-from .lines_inp import expected_lines_inp_content, normalize_collider_name
+from .lines_inp import lines_inp_content, normalize_collider_name
 from diskbridge.radmc3d.colliders import assert_lamda_collision_order, gow17_lamda_colliders
 from diskbridge.radmc3d.data import read_amr_grid_cell_count, read_radmc_binp_field
 
@@ -191,7 +185,7 @@ def validate_line_run(
 
     lines_inp = _check_required(inp / "lines.inp", "Missing lines.inp")
     actual = lines_inp.read_text()
-    expected = expected_lines_inp_content(species_config)
+    expected = lines_inp_content(species_config)
     if actual != expected:
         raise ValueError("lines.inp does not match the requested species/collider setup")
 

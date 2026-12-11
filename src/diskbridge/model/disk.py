@@ -3,11 +3,6 @@
 This module provides disk geometry laws and the Disk component class.
 """
 
-# db-keywords: disk-mask, units, model, mesh, field, coordinates
-# db-role: canonical
-# db-scope: package
-# db-purpose: Disk geometry and structure models.
-
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, TYPE_CHECKING
@@ -138,7 +133,7 @@ def keplerian_frequency(r: Quantity, mstar: Quantity) -> Quantity:
     Quantity
         Keplerian frequency Omega_K [1/time]
     """
-    G = units('G')
+    G = units("newtonian_constant_of_gravitation")
     return np.sqrt(G * mstar / r**3)
 
 
@@ -164,7 +159,7 @@ class _RegionDustConfigurator:
         """
         if self._mask is None:
             raise ValueError(
-                "Region has no mask defined; call set_mask_from_geometry first"
+                "Region has no mask defined; set a mask first"
             )
 
         if mode == "settling" and not self._is_disk_region:
@@ -194,18 +189,6 @@ class Disk(SubModel):
             if key not in parameters:
                 raise ValueError(f"Missing required parameter in Disk class: {key}")
         self.parameters: Dict[str, Any] = parameters
-
-    @property
-    def gas(self) -> "SubModel":
-        return self.parent.gas
-
-    @property
-    def dust(self):
-        return _RegionDustConfigurator(
-            global_dust=self.parent.dust,
-            mask=self.mask,
-            is_disk_region=self.is_disk_region,
-        )
 
     def puff_up_disk(
         self,

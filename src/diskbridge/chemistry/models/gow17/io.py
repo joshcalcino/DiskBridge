@@ -1,30 +1,17 @@
 """GOW17 result preparation for line transfer."""
 
-# db-keywords: gow17, line-transfer, units, chemistry
-# db-role: canonical
-# db-scope: package
-# db-purpose: Derive line-transfer collider densities from GOW17 results.
-
 from __future__ import annotations
-
-from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
 from diskbridge._units import Quantity
 
-if TYPE_CHECKING:
-    from diskbridge.radmc3d.model import RadModel
-
 
 def add_default_line_colliders_from_gow17(
     result,
-    rad: Optional['RadModel'] = None,
     opr: float = 3.0,
 ):
     """Add GOW17-derived line-transfer collider densities to a result."""
-
-    del rad
     opr_value = float(opr)
     if not np.isfinite(opr_value) or opr_value <= 0.0:
         raise ValueError("line_h2_opr must be a positive finite number")

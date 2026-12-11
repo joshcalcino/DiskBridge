@@ -16,15 +16,10 @@ References:
   Leiden CO shielding archive: CO_shielding_functions.zip
 """
 
-# db-keywords: shielding, co-shielding, chemistry, mesh, coordinates, io, interpolation, files
-# db-role: helper
-# db-scope: package
-# db-purpose: Visser+2009 CO shielding functions with bundled reference tables.
-
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Optional, Union
 
 import re
 import zipfile
@@ -414,14 +409,6 @@ class VisserShielding:
         return out.reshape(Nco_b.shape)
 
     # --------- filename helpers ----------
-
-    @staticmethod
-    def _parse_b_from_name(name: str) -> float:
-        # shield.A.B.C-D-E.dat where A=b(km/s)
-        m = re.match(r"shield\.([0-9.]+)\.", name)
-        if not m:
-            return np.nan
-        return float(m.group(1))
 
     @staticmethod
     def _parse_co_b_from_file(path: Path) -> float:

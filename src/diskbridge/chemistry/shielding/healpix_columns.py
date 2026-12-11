@@ -22,17 +22,8 @@ Dependencies
 - diskbridge.chemistry.shielding.visser_shielding for theta_CO tables.
 """
 
-# db-keywords: shielding, co-shielding, healpix-columns, gow17, chemistry, mesh, field
-# db-role: helper
-# db-scope: package
-# db-purpose: HEALPix-based CO self-shielding / column integration helpers.
-
 from __future__ import annotations
 
-import hashlib
-import json
-import time as _time
-from pathlib import Path
 from typing import Callable, Optional, Tuple
 import numpy as np
 
@@ -40,7 +31,6 @@ from diskbridge._logging import logger
 from diskbridge.chemistry.shielding._array_utils import _as_f64
 from diskbridge.chemistry.shielding.visser_shielding import N_SHIELD_MIN, VisserShielding
 from diskbridge.chemistry.shielding.healpix_utils import (
-    SHIELDING_RAY_GEOMETRY,
     _c_shielding_cells_parallel,
     _c_shielding_rays_parallel,
     _effective_b_cells_inplace_parallel,
@@ -86,154 +76,6 @@ def _chunk_size_from_memory_budget(
         * max(1, int(dense_ray_map_count))
     )
     return max(1, min(int(n_candidates), int(budget_bytes // bytes_per_candidate)))
-
-
-# =============================================================================
-# HEALPIX CACHE UTILITIES
-# =============================================================================
-
-def _mesh_cache_info(mesh, shape: tuple[int, ...] | list[int]):
-    if mesh.coord_system == "cartesian":
-        x_edges = mesh.edges_f64("x", "cm")
-        y_edges = mesh.edges_f64("y", "cm")
-        z_edges = mesh.edges_f64("z", "cm")
-        return {
-            "coord": "cartesian",
-            "shape": list(shape),
-            "xmin": float(x_edges[0]),
-            "xmax": float(x_edges[-1]),
-            "ymin": float(y_edges[0]),
-            "ymax": float(y_edges[-1]),
-            "zmin": float(z_edges[0]),
-            "zmax": float(z_edges[-1]),
-        }
-    if mesh.coord_system == "spherical":
-        r_edges = mesh.edges_f64("r", "cm")
-        th_edges = mesh.edges_f64("theta", "rad")
-        ph_edges = mesh.edges_f64("phi", "rad")
-        return {
-            "coord": "spherical",
-            "shape": list(shape),
-            "rmin": float(r_edges[0]),
-            "rmax": float(r_edges[-1]),
-            "thmin": float(th_edges[0]),
-            "thmax": float(th_edges[-1]),
-            "phmin": float(ph_edges[0]),
-            "phmax": float(ph_edges[-1]),
-        }
-    return {"coord": mesh.coord_system, "shape": list(shape)}
-
-def _compute_field_hash(arr: np.ndarray, precision: int = 6) -> str:
-    """Compute a hash of a numpy array for cache keying.
-    
-    Parameters
-    ----------
-    arr : ndarray
-        Array to hash.
-    precision : int
-        Number of decimal places to round to before hashing.
-        This allows minor floating point differences to still match.
-    
-    Returns
-    -------
-    str
-        MD5 hash of the rounded array.
-    """
-    rounded = np.round(arr.flatten(), precision)
-    return hashlib.md5(rounded.tobytes()).hexdigest()[:16]
-
-
-def _load_healpix_geometry_cache(
-    cache_dir: Path | str,
-    cache_key: str,
-):
-    loaded = _load_npz_cache(
-        cache_dir,
-        prefix="healpix_geom_cache",
-        cache_key=cache_key,
-        required_keys=("candidate_idx", "dirs", "cell_centers"),
-    )
-    if loaded is None:
-        return None
-    arrays, metadata = loaded
-    return arrays["candidate_idx"], arrays["dirs"], arrays["cell_centers"], metadata
-
-
-def _save_healpix_geometry_cache(
-    cache_dir: Path | str,
-    cache_key: str,
-    candidate_idx: np.ndarray,
-    dirs: np.ndarray,
-    cell_centers: np.ndarray,
-    metadata: dict | None = None,
-) -> Path:
-    return _save_npz_cache(
-        cache_dir,
-        prefix="healpix_geom_cache",
-        cache_key=cache_key,
-        arrays={
-            "candidate_idx": candidate_idx,
-            "dirs": dirs,
-            "cell_centers": cell_centers,
-        },
-        metadata=metadata,
-    )
-
-
-def _cache_file_path(cache_dir: Path | str, prefix: str, cache_key: str) -> Path:
-    cache_dir = Path(cache_dir)
-    return cache_dir / f"{prefix}_{cache_key}.npz"
-
-
-def _save_npz_cache(
-    cache_dir: Path | str,
-    *,
-    prefix: str,
-    cache_key: str,
-    arrays: dict[str, np.ndarray],
-    metadata: dict | None = None,
-) -> Path:
-    cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-
-    cache_file = _cache_file_path(cache_dir, prefix, cache_key)
-
-    save_dict: dict[str, np.ndarray] = dict(arrays)
-    if metadata is not None:
-        save_dict["metadata_json"] = np.array([json.dumps(metadata)])
-
-    np.savez_compressed(cache_file, **save_dict)
-    logger.info(f"Saved healpix cache to: {cache_file}")
-    return cache_file
-
-
-def _load_npz_cache(
-    cache_dir: Path | str,
-    *,
-    prefix: str,
-    cache_key: str,
-    required_keys: tuple[str, ...],
-) -> tuple[dict[str, np.ndarray], dict | None] | None:
-    cache_file = _cache_file_path(cache_dir, prefix, cache_key)
-
-    if not cache_file.exists():
-        return None
-
-    try:
-        data = np.load(cache_file)
-        arrays: dict[str, np.ndarray] = {}
-        for key in required_keys:
-            arrays[key] = data[key]
-
-        metadata = None
-        if "metadata_json" in data:
-            metadata = json.loads(str(data["metadata_json"][0]))
-
-        logger.info(f"Loaded healpix cache from: {cache_file}")
-        return arrays, metadata
-    except Exception as e:
-        logger.warning(f"Failed to load healpix cache: {e}")
-        return None
 
 
 def _scatter_candidates_3d(
@@ -475,57 +317,13 @@ def _starward_columns_for_chunk(
 
 
 
-def _compute_mask_hash(mask: np.ndarray) -> str:
-    packed = np.packbits(np.asarray(mask, dtype=np.uint8).ravel())
-    return hashlib.md5(packed.tobytes()).hexdigest()[:16]
-
-
-def _compute_healpix_geometry_cache_key(
-    mesh,
-    nside: int,
-    candidate_mask: np.ndarray,
-) -> str:
-    mesh_info = _mesh_cache_info(mesh, candidate_mask.shape)
-
-    params = {
-        "mesh": mesh_info,
-        "nside": int(nside),
-        "mask_hash": _compute_mask_hash(candidate_mask),
-    }
-    params_str = json.dumps(params, sort_keys=True)
-    return hashlib.md5(params_str.encode()).hexdigest()
-
-
 def _prepare_healpix_geometry(
     mesh,
     *,
     nside: int,
     candidate_mask: np.ndarray,
-    cache_dir: Optional[Path | str] = None,
 ):
     candidate_mask = np.asarray(candidate_mask, dtype=bool)
-    cache_key = None
-    if cache_dir is not None:
-        cache_key = _compute_healpix_geometry_cache_key(mesh, int(nside), candidate_mask)
-        loaded = _load_healpix_geometry_cache(cache_dir, cache_key)
-        if loaded is not None:
-            candidate_idx, dirs, cell_centers, _metadata = loaded
-            if mesh.coord_system == "spherical":
-                tracer = SphericalHealpixRayTracer(mesh, nside=int(nside))
-            elif mesh.coord_system == "cartesian":
-                tracer = CartesianHealpixRayTracer(mesh, nside=int(nside))
-            else:
-                raise ValueError(
-                    "healpix geometry requires spherical or cartesian mesh, "
-                    f"got {mesh.coord_system!r}"
-                )
-            return (
-                tracer,
-                _as_f64("dirs", dirs),
-                np.asarray(candidate_idx),
-                _as_f64("cell_centers", cell_centers),
-            )
-
     if mesh.coord_system == "spherical":
         tracer = SphericalHealpixRayTracer(mesh, nside=int(nside))
     elif mesh.coord_system == "cartesian":
@@ -545,45 +343,7 @@ def _prepare_healpix_geometry(
         idx = candidate_idx[i]
         cell_centers[i, :] = tracer.cell_center_xyz(int(idx[0]), int(idx[1]), int(idx[2]))
 
-    if cache_dir is not None and cache_key is not None:
-        metadata = {
-            "mesh": _mesh_cache_info(mesh, candidate_mask.shape),
-            "nside": int(nside),
-            "n_candidates": int(n_candidates),
-            "npix": int(dirs.shape[0]),
-        }
-        _save_healpix_geometry_cache(
-            cache_dir,
-            cache_key,
-            np.asarray(candidate_idx),
-            np.asarray(dirs),
-            np.asarray(cell_centers),
-            metadata=metadata,
-        )
-
     return tracer, dirs, candidate_idx, cell_centers
-
-
-def _compute_healpix_column_cache_key(
-    mesh,
-    nside: int,
-    n_field_cgs: np.ndarray,
-    candidate_mask: np.ndarray,
-    *,
-    field_name: str,
-) -> str:
-    mesh_info = _mesh_cache_info(mesh, n_field_cgs.shape)
-
-    params = {
-        "ray_geometry": SHIELDING_RAY_GEOMETRY,
-        "mesh": mesh_info,
-        "nside": int(nside),
-        "field": str(field_name),
-        "field_hash": _compute_field_hash(n_field_cgs),
-        "mask_hash": _compute_mask_hash(candidate_mask),
-    }
-    params_str = json.dumps(params, sort_keys=True)
-    return hashlib.md5(params_str.encode()).hexdigest()
 
 
 def compute_L_geo_from_pathlengths(
@@ -732,21 +492,12 @@ class SphericalHealpixRayTracer:
         Mesh from a DiskBridge Model instance (coord_system == 'spherical').
     nside : int
         HEALPix Nside (npix = 12 * nside^2).
-    ds_fraction : float, optional
-        Scale used for the stored tracer ``ds`` metadata. Production columns
-        use exact DDA segments and do not use this as an integration step.
-
-    Notes
-    -----
-    Boundary columns use exact cell-face DDA segments. ``ds_fraction`` sets
-    tracer metadata but does not set the production integration step.
     """
 
     def __init__(
         self,
         mesh,
         nside: int,
-        ds_fraction: float = 0.5,
     ):
         self.mesh = mesh
         self.nside = int(nside)
@@ -761,10 +512,6 @@ class SphericalHealpixRayTracer:
         self.theta_centers = mesh.centers_f64("theta", "rad")
         self.phi_centers = mesh.centers_f64("phi", "rad")
 
-        # Step size: fraction of the minimum dr
-        dr = np.diff(self.r_edges)
-        self.ds = float(ds_fraction * dr.min())
-
         # HEALPix directions
         npix = hp.nside2npix(self.nside)
         # hp.pix2vec -> (x, y, z) arrays of length npix
@@ -776,29 +523,10 @@ class SphericalHealpixRayTracer:
         self.nt = self.theta_centers.size
         self.np = self.phi_centers.size
 
-        # Domain for periodic wrapping in phi
-        self._phi0 = self.phi_edges[0]
-        self._phi_period = self.phi_edges[-1] - self.phi_edges[0]
-
-        # Precompute parameters for analytic (log-uniform) indexing
-        # r is log-uniform: r_edges = exp(ln_rmin + dlnr * i)
-        self._ln_rmin = float(np.log(self.r_edges[0]))
-        ln_rmax = float(np.log(self.r_edges[-1]))
-        dlnr = (ln_rmax - self._ln_rmin) / self.nr
-        self._inv_dlnr = 1.0 / dlnr
-
-        # theta is uniform in [0, pi]
-        dtheta = np.pi / self.nt
-        self._inv_dtheta = 1.0 / dtheta
-
-        # phi is uniform in [0, 2*pi)
-        dphi = 2.0 * np.pi / self.np
-        self._inv_dphi = 1.0 / dphi
-
         logger.info(
             f"Initialized SphericalHealpixRayTracer: "
             f"nr={self.nr}, ntheta={self.nt}, nphi={self.np}, "
-            f"nside={self.nside}, npix={npix}, ds={self.ds:.3e} cm"
+            f"nside={self.nside}, npix={npix}"
         )
 
     # ------------- basic geometry helpers -------------
@@ -832,17 +560,9 @@ class CartesianHealpixRayTracer:
         and axes "x", "y", "z".
     nside : int, optional
         HEALPix Nside (npix = 12 * nside^2).
-    ds_fraction : float, optional
-        Scale used for the stored tracer ``ds`` metadata. Production columns
-        use exact DDA segments and do not use this as an integration step.
-
-    Notes
-    -----
-    Boundary columns use exact cell-face DDA segments. ``ds_fraction`` sets
-    tracer metadata but does not set the production integration step.
     """
 
-    def __init__(self, mesh, nside: int = 4, ds_fraction: float = 0.5) -> None:
+    def __init__(self, mesh, nside: int = 4) -> None:
 
         if mesh.coord_system != "cartesian":
             raise ValueError(
@@ -863,12 +583,6 @@ class CartesianHealpixRayTracer:
         self.y_centers = mesh.centers_f64("y", "cm")
         self.z_centers = mesh.centers_f64("z", "cm")
 
-        # Step size: fraction of the minimum cell size
-        dx_min = np.min(np.diff(self.x_edges))
-        dy_min = np.min(np.diff(self.y_edges))
-        dz_min = np.min(np.diff(self.z_edges))
-        self.ds = float(ds_fraction * min(dx_min, dy_min, dz_min))
-
         # Precompute HEALPix directions
         npix = hp.nside2npix(self.nside)
         dirs = hp.pix2vec(self.nside, np.arange(npix))
@@ -879,18 +593,10 @@ class CartesianHealpixRayTracer:
         self.ny = self.y_centers.size
         self.nz = self.z_centers.size
 
-        # Domain bounds
-        self._xmin = self.x_edges[0]
-        self._xmax = self.x_edges[-1]
-        self._ymin = self.y_edges[0]
-        self._ymax = self.y_edges[-1]
-        self._zmin = self.z_edges[0]
-        self._zmax = self.z_edges[-1]
-
         logger.info(
             f"Initialized CartesianHealpixRayTracer: "
             f"nx={self.nx}, ny={self.ny}, nz={self.nz}, "
-            f"nside={self.nside}, npix={npix}, ds={self.ds:.3e}"
+            f"nside={self.nside}, npix={npix}"
         )
 
     # ------------- basic geometry helpers -------------
@@ -909,8 +615,6 @@ def compute_column_rays_healpix(
     *,
     nside: int,
     candidate_mask: Optional[np.ndarray] = None,
-    progress_chunks: Optional[int] = None,
-    cache_dir: Optional[Path | str] = None,
     tracer: Optional[object] = None,
     dirs: Optional[np.ndarray] = None,
     candidate_idx: Optional[np.ndarray] = None,
@@ -922,8 +626,7 @@ def compute_column_rays_healpix(
     directions, integrates every field in ``fields`` outward to the domain
     boundary, producing a column density per ray. Ray geometry can be passed in
     (``tracer``, ``dirs``, ``candidate_idx``, ``cell_centers``) or is built from
-    ``candidate_mask``. When ``cache_dir`` is given and a ``candidate_mask`` is
-    used, per-field column results are cached and reused.
+    ``candidate_mask``.
 
     Parameters
     ----------
@@ -936,10 +639,6 @@ def compute_column_rays_healpix(
     candidate_mask : ndarray of bool, optional
         Mesh-shaped mask selecting the cells to trace from. Required unless the
         ray geometry is supplied directly.
-    progress_chunks : int, optional
-        If set, ray integration is split into this many logged chunks.
-    cache_dir : Path or str, optional
-        Directory for caching ray geometry and per-field column results.
     tracer, dirs, candidate_idx, cell_centers : optional
         Precomputed ray geometry. When all are supplied, geometry construction
         is skipped.
@@ -971,107 +670,38 @@ def compute_column_rays_healpix(
             mesh,
             nside=int(nside),
             candidate_mask=candidate_mask,
-            cache_dir=cache_dir,
         )
     else:
         dirs = _as_f64("dirs", dirs)
         candidate_idx = np.asarray(candidate_idx)
         cell_centers = _as_f64("cell_centers", cell_centers)
 
-    # Disable caching if no candidate_mask (chunked path)
-    if candidate_mask is None:
-        cache_dir = None
-
     out: dict[str, np.ndarray] = {}
-    missing_names = []
-    missing_arrays = []
-    missing_cache_keys = []
+    field_names = list(fields.keys())
+    field_arrays = [_as_f64(str(name), field) for name, field in fields.items()]
 
-    for name, field in fields.items():
-        n_field_cgs = _as_f64(str(name), field)
-        cache_key = None
-        if cache_dir is not None and candidate_mask is not None:
-            cache_key = _compute_healpix_column_cache_key(
-                mesh,
-                int(nside),
-                n_field_cgs,
-                candidate_mask,
-                field_name=str(name),
-            )
-            cached = _load_npz_cache(
-                cache_dir,
-                prefix="healpix_col_cache",
-                cache_key=cache_key,
-                required_keys=("N_rays",),
-            )
-            if cached is not None:
-                arrays, _metadata = cached
-                out[str(name)] = arrays["N_rays"]
-                continue
-
-        missing_names.append(name)
-        missing_arrays.append(n_field_cgs)
-        missing_cache_keys.append(cache_key)
-
-    if len(missing_names) >= 1:
-        fields_stack = np.ascontiguousarray(np.stack(missing_arrays, axis=0), dtype=np.float64)
+    if field_names:
+        fields_stack = np.ascontiguousarray(np.stack(field_arrays, axis=0), dtype=np.float64)
         n_candidates = int(cell_centers.shape[0])
         npix = int(dirs.shape[0])
         n_fields = int(fields_stack.shape[0])
 
         if n_candidates == 0:
             N_all = np.zeros((0, npix, n_fields), dtype=np.float64)
-        elif progress_chunks is None or progress_chunks <= 1:
+        else:
             N_all = integrate_rays_multi(
                 tracer,
                 cell_centers,
                 dirs,
                 fields_stack,
             )
-        else:
-            n_chunks = int(progress_chunks)
-            if n_chunks <= 0:
-                n_chunks = 1
-            chunk_size = (n_candidates + n_chunks - 1) // n_chunks
-            N_all = np.zeros((n_candidates, npix, n_fields), dtype=np.float64)
-            for i in range(n_chunks):
-                start = i * chunk_size
-                end = min((i + 1) * chunk_size, n_candidates)
-                if start >= end:
-                    break
-                logger.info(
-                    f"Ray marching chunk {i+1}/{n_chunks} ({end-start} cells, multi-field)..."
-                )
-                N_all[start:end] = integrate_rays_multi(
-                    tracer,
-                    cell_centers[start:end],
-                    dirs,
-                    fields_stack,
-                )
 
-        for j, name in enumerate(missing_names):
-            N_rays = N_all[:, :, j]
-            out[str(name)] = N_rays
-            if cache_dir is not None and missing_cache_keys[j] is not None:
-                metadata = {
-                    "field": str(name),
-                    "n_candidates": int(cell_centers.shape[0]),
-                    "nside": int(nside),
-                    "npix": int(dirs.shape[0]),
-                }
-                _save_npz_cache(
-                    cache_dir,
-                    prefix="healpix_col_cache",
-                    cache_key=missing_cache_keys[j],
-                    arrays={"N_rays": N_rays},
-                    metadata=metadata,
-                )
+        for j, name in enumerate(field_names):
+            out[str(name)] = N_all[:, :, j]
 
     return candidate_idx, dirs, out
 
 
-# db-keywords: shielding, co-shielding, healpix-columns
-# db-role: canonical
 def compute_co_shielding_healpix(
     mesh,
     nH: np.ndarray,
@@ -1083,8 +713,6 @@ def compute_co_shielding_healpix(
     nside: int = 4,
     b_CO_kms: Optional[float] = None,
     b_CO_kms_grid: Optional[np.ndarray] = None,
-    progress_chunks: Optional[int] = None,
-    cache_dir: Optional[Path | str] = None,
     W_rays: Optional[np.ndarray] = None,
     stellar_metadata: Optional[dict] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1166,7 +794,6 @@ def compute_co_shielding_healpix(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
-        cache_dir=cache_dir,
     )
     npix = int(dirs.shape[0])
     n_candidates = int(candidate_idx.shape[0])
@@ -1192,8 +819,6 @@ def compute_co_shielding_healpix(
         fields=fields,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
-        progress_chunks=progress_chunks,
-        cache_dir=cache_dir,
         tracer=tracer,
         dirs=dirs,
         candidate_idx=candidate_idx,
@@ -1267,8 +892,6 @@ def compute_pdr_shielding_healpix(
     b_CO_kms: float = 0.3,
     b_H2_kms_grid: Optional[np.ndarray] = None,
     b_CO_kms_grid: Optional[np.ndarray] = None,
-    progress_chunks: Optional[int] = None,
-    cache_dir: Optional[Path | str] = None,
     W_rays: Optional[np.ndarray] = None,
     stellar_metadata: Optional[dict] = None,
     chunk_size: Optional[int] = None,
@@ -1323,10 +946,6 @@ def compute_pdr_shielding_healpix(
         Representative Doppler parameters in km/s. These are used directly
         when the corresponding b-grid is absent, and as safe fallbacks for
         zero-column rays when a column-weighted effective b is computed.
-    progress_chunks : int or None, optional
-        If set, split ray integration into chunks with logging.
-    cache_dir : Path or str or None, optional
-        Directory for caching ray geometry and column results.
     W_rays : ndarray of shape (n_candidates, npix) or None, optional
         Per-direction UV weights. If None, uniform (isotropic) averaging.
     stellar_metadata : dict or None, optional
@@ -1408,7 +1027,6 @@ def compute_pdr_shielding_healpix(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
-        cache_dir=cache_dir,
     )
 
     theta_h2 = np.ones_like(nH_cgs, dtype=np.float64)
@@ -1484,8 +1102,6 @@ def compute_pdr_shielding_healpix(
             fields=fields,
             nside=int(nside),
             candidate_mask=None,
-            progress_chunks=progress_chunks,
-            cache_dir=None,
             tracer=tracer,
             dirs=dirs,
             candidate_idx=candidate_idx_chunk,

@@ -1,10 +1,5 @@
 """Physical dust-opacity settings and consistent material resolution for optool."""
 
-# db-keywords: dust, opacity, config, units, serialization
-# db-role: canonical
-# db-scope: package
-# db-purpose: One dust material and shape specification shared by dust and RT.
-
 from __future__ import annotations
 
 from collections.abc import Mapping

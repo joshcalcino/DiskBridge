@@ -1,8 +1,3 @@
-# db-keywords: shielding, gow17, units, chemistry, mesh, field
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for shielding, gow17, units, chemistry.
-
 from __future__ import annotations
 
 from typing import Optional, Tuple
@@ -257,8 +252,6 @@ def compute_pdr_shielding_1d(
     return theta_h2, theta_co, theta_c, theta_pdr, chi_eff_pdr
 
 
-# db-keywords: shielding, co-shielding
-# db-role: canonical
 def compute_co_shielding_1d(
     mesh,
     nH: np.ndarray,

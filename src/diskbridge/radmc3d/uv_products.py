@@ -1,10 +1,5 @@
 """Partitioned UV radiation products for RADMC-3D mean intensities."""
 
-# db-keywords: uv-products, disk-mask, config, units, radmc3d, field, serialization, paths
-# db-role: canonical
-# db-scope: package
-# db-purpose: Partitioned UV radiation products for RADMC-3D mean intensities.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -14,14 +9,11 @@ import hashlib
 import numpy as np
 
 from diskbridge._units import Quantity, units
-from diskbridge.utils import sha256_file as file_sha256
 
 
-H_CGS = units("h").to("erg*s").magnitude
-C_CGS = units("c").to("cm/s").magnitude
+H_CGS = units("planck_constant").to("erg*s").magnitude
+C_CGS = units("speed_of_light").to("cm/s").magnitude
 
-DRAINE_BROAD_NM = (91.2, 206.7)
-CO_PDES_NM = (91.2, 205.0)
 UV_BAND_INTEGRATION_NQUAD = 16
 
 
@@ -252,123 +244,6 @@ def make_uv_partitions(product_specs=DEFAULT_UV_PRODUCT_SPECS) -> list[UVPartiti
         UVPartition(f"P{i}", edges[i], edges[i + 1])
         for i in range(len(edges) - 1)
     ]
-
-
-def _trapezoid_coefficients(x: np.ndarray) -> np.ndarray:
-    coeff = np.zeros_like(x, dtype=np.float64)
-    if x.size < 2:
-        return coeff
-    dx = np.diff(x)
-    coeff[0] = 0.5 * dx[0]
-    coeff[-1] = 0.5 * dx[-1]
-    if x.size > 2:
-        coeff[1:-1] = 0.5 * (dx[:-1] + dx[1:])
-    return coeff
-
-
-def build_partition_weights(
-    freq_hz,
-    lam_nm: np.ndarray,
-    partitions: list[UVPartition],
-    *,
-    weighting: str,
-) -> np.ndarray:
-    """Build Jnu quadrature weights for UV partitions.
-
-    Parameters
-    ----------
-    freq_hz : Quantity or ndarray
-        Frequency grid in Hz.
-    lam_nm : ndarray
-        Wavelength grid in nm matching ``freq_hz``.
-    partitions : list of UVPartition
-        Non-overlapping wavelength intervals.
-    weighting : {"energy", "photon"}
-        ``"energy"`` returns weights for energy density in erg cm^-3.
-        ``"photon"`` returns weights for photon flux in cm^-2 s^-1.
-
-    Returns
-    -------
-    ndarray
-        Weight matrix with shape ``(npartitions, nwav)``.
-    """
-    if hasattr(freq_hz, "to"):
-        freq = np.asarray(freq_hz.to("Hz").magnitude, dtype=np.float64)
-    else:
-        freq = np.asarray(freq_hz, dtype=np.float64)
-    lam = np.asarray(lam_nm, dtype=np.float64)
-    if freq.ndim != 1 or lam.ndim != 1 or freq.size != lam.size:
-        raise ValueError("freq_hz and lam_nm must be matching 1-D arrays")
-
-    weighting = str(weighting).lower()
-    if weighting not in {"energy", "photon"}:
-        raise ValueError("weighting must be 'energy' or 'photon'")
-
-    weights = np.zeros((len(partitions), freq.size), dtype=np.float64)
-    for ipart, part in enumerate(partitions):
-        mask = (
-            (lam >= np.nextafter(float(part.lam_min_nm), -np.inf))
-            & (lam <= np.nextafter(float(part.lam_max_nm), np.inf))
-        )
-        idx = np.flatnonzero(mask)
-        if idx.size < 2:
-            raise ValueError(
-                "Partition %.6g-%.6g nm has %d wavelength points; "
-                "enforce UV product edges in the mcmono grid"
-                % (float(part.lam_min_nm), float(part.lam_max_nm), int(idx.size))
-            )
-        order = idx[np.argsort(freq[idx])]
-        coeff = _trapezoid_coefficients(freq[order])
-        if weighting == "energy":
-            local_weights = (4.0 * np.pi / C_CGS) * coeff
-        else:
-            local_weights = 4.0 * np.pi * coeff / (H_CGS * freq[order])
-        weights[ipart, order] = local_weights
-    return weights
-
-
-def integrate_partitioned(
-    Jnu_flat,
-    weights: np.ndarray,
-    *,
-    chunk_ncells: int | None = None,
-) -> np.ndarray:
-    """Integrate partitioned UV products for all cells.
-
-    Parameters
-    ----------
-    Jnu_flat : Quantity or ndarray
-        Mean intensity with shape ``(ncells, nwav)``.
-    weights : ndarray
-        Weight matrix with shape ``(npartitions, nwav)``.
-    chunk_ncells : int or None, optional
-        Number of cells per chunk. If omitted, all cells are integrated at
-        once.
-
-    Returns
-    -------
-    ndarray
-        Partition integrals with shape ``(npartitions, ncells)``.
-    """
-    if hasattr(Jnu_flat, "to"):
-        J = np.asarray(Jnu_flat.to("erg/(s*cm^2*Hz*sr)").magnitude, dtype=np.float64)
-    else:
-        J = np.asarray(Jnu_flat, dtype=np.float64)
-    W = np.asarray(weights, dtype=np.float64)
-    if J.ndim != 2 or W.ndim != 2 or J.shape[1] != W.shape[1]:
-        raise ValueError("Jnu_flat must have shape (ncells, nwav) matching weights")
-
-    ncells = int(J.shape[0])
-    result = np.empty((W.shape[0], ncells), dtype=np.float64)
-    if chunk_ncells is None or int(chunk_ncells) <= 0 or int(chunk_ncells) >= ncells:
-        result[:, :] = W @ J.T
-        return result
-
-    chunk = int(chunk_ncells)
-    for start in range(0, ncells, chunk):
-        stop = min(start + chunk, ncells)
-        result[:, start:stop] = W @ J[start:stop, :].T
-    return result
 
 
 def _loglinear_interp_strict(lam_sample, J_sample, lam_quad):
@@ -715,8 +590,6 @@ def compute_chi_broad(
     )["chi_broad"]
 
 
-# db-keywords: uv-products, photodesorption, radmc3d
-# db-role: canonical
 def compute_uv_products(
     freq_hz,
     Jnu_flat,

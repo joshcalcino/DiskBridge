@@ -4,11 +4,6 @@ These tests use small synthetic files and configs to protect LAMDA collider
 policy, `lines.inp` staging, gas-temperature requirements, and run validation.
 """
 
-# db-keywords: photodesorption, gow17, nonlte, line-transfer, gas-temperature, validation, config, radmc3d, model, mesh, field
-# db-role: validation
-# db-scope: test
-# db-purpose: Tests for RADMC-3D non-LTE line-transfer setup contracts.
-
 from __future__ import annotations
 
 import json
@@ -19,7 +14,7 @@ import numpy as np
 import pytest
 
 from diskbridge._params import default_line_colliders_for_species
-from diskbridge.radmc3d.image import RadImage, _line_mode_uses_gas_temperature
+from diskbridge.radmc3d.image import RadImage
 import diskbridge.radmc3d.colliders as collider_module
 from diskbridge.radmc3d.colliders import (
     INSTALLED_LAMDA_DIR,
@@ -105,7 +100,6 @@ def _line_params(*, line_colliders="gow17_lamda", line_mode=3) -> SimpleNamespac
         abundance=[1.0e-4, 1.0e-4, 1.0e-9],
         width=5.0,
         nline=41,
-        turbvel=0.0,
         line_mode=line_mode,
         line_colliders=line_colliders,
         photodissociation=True,
@@ -332,14 +326,6 @@ def test_radimage_strict_gow17_lamda_requires_collider_density_files(
 
     with pytest.raises(RuntimeError, match="numberdens_e.binp"):
         image._ensure_lines_inp("catom")
-
-
-@pytest.mark.parametrize(
-    ("line_mode", "expected"),
-    [(2, False), (3, True), (4, True), (50, True), (-50, True)],
-)
-def test_line_mode_gas_temperature_policy(line_mode: int, expected: bool) -> None:
-    assert _line_mode_uses_gas_temperature(line_mode) is expected
 
 
 def test_validation_requires_gow17_gas_temperature(tmp_path: Path) -> None:

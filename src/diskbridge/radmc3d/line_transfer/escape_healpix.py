@@ -12,14 +12,8 @@ instead of a scalar molecular column. Integration starts at the cell center
 and includes the geometric first segment to the next face once.
 """
 
-# db-keywords: shielding, healpix-columns, gow17, nonlte, line-transfer, radmc3d, mesh, field, coordinates, ray-tracing
-# db-role: canonical
-# db-scope: package
-# db-purpose: HEALPix velocity-coherent escape-probability kernel (Numba, parallel).
-
 from __future__ import annotations
 
-from typing import Tuple
 import time
 
 import numpy as np
@@ -744,93 +738,6 @@ def _integrate_velocity_coherent_spherical_columns(
     return out
 
 
-def compute_beta_cartesian(
-    candidate_idx,
-    cell_centers,
-    dirs,
-    alpha0_stack,
-    velocity_xyz,
-    a_line,
-    x_edges,
-    y_edges,
-    z_edges,
-    max_ray_steps,
-):
-    """Return direction-averaged Cartesian escape probabilities."""
-
-    beta, step_limit_hits = _compute_beta_cartesian_with_diagnostics(
-        candidate_idx,
-        cell_centers,
-        dirs,
-        alpha0_stack,
-        velocity_xyz,
-        a_line,
-        x_edges,
-        y_edges,
-        z_edges,
-        max_ray_steps,
-    )
-    _warn_ray_step_limit(
-        coordinate_system="cartesian",
-        step_limit_hits=step_limit_hits,
-        total_rays=int(np.asarray(candidate_idx).shape[0] * np.asarray(dirs).shape[0]),
-        max_ray_steps=int(max_ray_steps),
-    )
-    return beta
-
-
-def compute_beta_spherical(
-    candidate_idx,
-    cell_centers,
-    dirs,
-    alpha0_stack,
-    velocity_xyz,
-    a_line,
-    r_edges,
-    theta_edges,
-    phi_edges,
-    max_ray_steps,
-    spherical_inner_boundary="vacuum_cavity",
-    spherical_theta_boundary="boundary_cell_to_rmax",
-):
-    """Return direction-averaged spherical escape probabilities.
-
-    Parameters
-    ----------
-    spherical_inner_boundary : {"stop", "vacuum_cavity"}, optional
-        Stop at ``rmin`` or cross the central cavity without opacity.
-    spherical_theta_boundary : {"vacuum", "boundary_cell_to_rmax"}, optional
-        Stop at the angular mesh edge or extrapolate its boundary-cell values
-        through the uncovered angular region to ``rmax``.
-    """
-
-    inner_mode, theta_mode = _spherical_boundary_mode_codes(
-        spherical_inner_boundary,
-        spherical_theta_boundary,
-    )
-    beta, step_limit_hits = _compute_beta_spherical_with_diagnostics(
-        candidate_idx,
-        cell_centers,
-        dirs,
-        alpha0_stack,
-        velocity_xyz,
-        a_line,
-        r_edges,
-        theta_edges,
-        phi_edges,
-        max_ray_steps,
-        inner_mode,
-        theta_mode,
-    )
-    _warn_ray_step_limit(
-        coordinate_system="spherical",
-        step_limit_hits=step_limit_hits,
-        total_rays=int(np.asarray(candidate_idx).shape[0] * np.asarray(dirs).shape[0]),
-        max_ray_steps=int(max_ray_steps),
-    )
-    return beta
-
-
 def _compute_beta_cartesian_with_diagnostics(
     candidate_idx,
     cell_centers,
@@ -1152,7 +1059,5 @@ def _dispatch_compute_beta(
 __all__ = [
     "compute_escape_probabilities_healpix",
     "compute_velocity_coherent_columns_healpix",
-    "compute_beta_cartesian",
-    "compute_beta_spherical",
     "_beta_of_tau",
 ]

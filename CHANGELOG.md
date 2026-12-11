@@ -8,6 +8,20 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Added
 
+- Composable, Pint-aware `diskbridge.visualization` API modeled after `plonk`:
+  pure NumPy/Pint data extraction (`Slice2D`, `Profile1D`, `phi_average`,
+  `slice_phi`, `slice_cartesian`, `midplane_slice`, `radial_profile`,
+  `vertical_profile`), `Axes`-returning Matplotlib plotters (`plot_rz`,
+  `plot_xy`, `plot_contour`, `plot_profile`, `colorbar`), sky-plane FITS
+  plotters (`sky_extent_from_header`, `plot_sky_map`, `plot_spectrum`,
+  `plot_channel_maps`, `plot_moment_maps`), and shared scientific styling and
+  tick helpers (`temperature_cmap`, `field_style`, `format_colorbar_tick`,
+  `log_colorbar_ticks`, `apply_log_colorbar_ticks`).
+- `Dust.component_density_fields()` returns total dust mass density summed per
+  dust component.
+- `read_line_fits_cube()` moved to `diskbridge.radmc3d.image` (exported from
+  `diskbridge.radmc3d`) and converts FITS `CUNIT3` velocity units via Pint.
+
 - `accretion_start_radius_rstar` sets the hotspot luminosity correction for a
   finite accretion launch radius in radiative transfer and chemistry.
 
@@ -54,6 +68,17 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Changed
 
+- `setup.py` now declares only the native `_gow17` C++ extension; package
+  metadata, dependencies, and package data are sourced solely from
+  `pyproject.toml`.
+- DiskBridge now uses Pint exclusively for unit handling across `src/diskbridge/`:
+  built-in Pint units and constants (`au`, `pc`, `c`, `k_B`, `h`, `G`,
+  `planck_constant`, `newtonian_constant_of_gravitation`,
+  `stefan_boltzmann_constant`) are used directly and guarded against
+  redefinition in `add_units()`, FARGO `code_*` units register symbolically in
+  `diskbridge._units.add_units()` rather than on `readers/fargo.py` import,
+  `_constants.py` derives CGS floats directly from Pint, and `_config.py`
+  parses `config.toml` with Python's stdlib `tomllib`.
 - The H2-formation ISM reference area sums all complementary ISM dust
   components using their individual grain densities and size distributions.
 
@@ -233,6 +258,30 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Removed
 
+- Removed dead zero-caller code across `src/diskbridge/`: obsolete `Params`
+  keys (`turbvel`, `line_h2_opr`, `co_E_bind_co` on `Params`/`params.txt`),
+  unused `Model`/`SubModel`/`Mesh`/`Disk`/`Dust` helpers (`get_variables`,
+  `register_lazy`, `anti_mask`, `set_mask_from_geometry`, `Mesh.coords`,
+  `Mesh.add_theta_by_scale_height`, `Mesh.clip`, `microturbulence_spatially_constant`,
+  `is_known_species`), unused `gow17/constants.py` and `ChemistryResult.get`,
+  unused shielding `.npz` column/geometry cache (`cache_dir`/`progress_chunks`,
+  `integrate_rays`, `compute_tau_uv_from_dust_columns`, `ds_fraction`), unused
+  `RadData`/`RadWriter`/`RadModel`/`RadMolecule`/`uv_products` legacy methods
+  (trapezoid partition helpers, `readDustDens`, `readMeanIntensity`,
+  `getPartitionFunction`, `getLineInfo`, `getLinesInRange`,
+  `write_effective_external_source`), and unused `line_transfer` wrappers
+  (`compute_beta_cartesian`, `compute_beta_spherical`, `convergence_error`,
+  `expected_lines_inp_content`).
+- Removed the unused `yt`/`unyt` visualization stack (`backend.py`,
+  `dataset.py`, `fields.py`, `units.py`, `yt_backend.py`), legacy `profiles.py`
+  and `nonlte.py` wrappers, hardcoded `diagnostics.py` plot dumpers (and
+  `diagnostic_plots`/`plots_dir` parameters on `run_chemistry`, `RadModel`, and
+  `SegmentedRadRunner`), and relocated HST-specific `observations.py` into
+  `examples/bondi_scattered_light/plots/`.
+- Removed unused unit/config scaffolding (`array_units`, `array_quantities`,
+  `generate_array_code_units`, `load_config`, `write_config`, duplicate
+  `[astronomical]` / `[units.{cgs,mks,defaults}]` / `[arrays.dimensions]`
+  config sections, and unused `_constants.py` entries).
 - Removed Joos-mask local and midplane density criteria, their arguments and
   score widths, alternate weight modes and aliases, and obsolete hard-mask
   connectivity implementations. The classifier has one saturating-gate path.

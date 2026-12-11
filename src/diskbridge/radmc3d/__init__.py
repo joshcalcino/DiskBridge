@@ -25,16 +25,11 @@ This separation ensures clean interfaces:
 - Model building (Model class) vs RADMC-3D operations (RadModel)
 """
 
-# db-keywords: radmc3d, model, io, line-transfer, uv-products
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package exports for RADMC-3D readers, writers, and workflows.
-
 from .writer import RadWriter
 from .data import RadData
 from .model import RadModel
 from .molecule import RadMolecule
-from .image import RadImage
+from .image import RadImage, read_line_fits_cube
 from .opacities import write_dust_opacity
 from .dustkappa_reader import (
     read_dustkappa,
@@ -49,6 +44,7 @@ __all__ = [
     'RadModel',
     'RadMolecule',
     'RadImage',
+    'read_line_fits_cube',
     'write_dust_opacity',
     'read_dustkappa',
     'read_dust_opacity_paths',

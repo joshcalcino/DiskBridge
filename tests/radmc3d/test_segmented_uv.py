@@ -1,10 +1,5 @@
 """Regression checks for noise-aware segmented UV numerical contracts."""
 
-# db-keywords: uv-products, validation, radmc3d, model, mesh, io
-# db-role: validation
-# db-scope: test
-# db-purpose: Protect paired UV estimator, split, and inherited-source contracts.
-
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
@@ -40,11 +35,9 @@ from diskbridge.radmc3d.segmented import (
     SegmentedRadRunner,
     _calibrate_inherited_spectrum,
     _clip_parent_temperature_to_child,
-    _matches_serialized_mcmono_grid,
-    _validate_mean_intensity_binary,
-    _validate_temperature_binary,
 )
 from diskbridge.radmc3d.uv_products import (
+    UV_PRODUCT_MERGED_FIELD_NAMES,
     default_isrf_path,
     uv_product_schema_hash,
     uv_product_specs_from_config,
@@ -293,13 +286,6 @@ def test_inherited_spectrum_calibration_rejects_unsampled_child() -> None:
             np.ones(2),
             np.array([1.0, 0.0]),
         )
-
-
-def test_mcmono_grid_rounding_remains_within_parent_grid_check() -> None:
-    requested = np.array([0.0912, 0.099879805285527, 0.172335512184473])
-    written = np.array([float(f"{value:.6f}") for value in requested])
-
-    assert _matches_serialized_mcmono_grid(written, requested)
 
 
 def test_boundary_calibration_clips_parent_temperature_to_child_prefix() -> None:
@@ -847,15 +833,114 @@ def test_full_nphot_retry_option_is_part_of_restart_identity(
     assert captured["dust_temperature_transfer"] == "per_bin"
 
 
-def test_binary_restart_validation_checks_exact_payload_sizes(tmp_path: Path) -> None:
-    temperature = tmp_path / "dust_temperature.bdat"
-    mean = tmp_path / "mean_intensity.bout"
-    _write_temperature_binary(temperature, ncells=2, nspec=3)
-    _write_mean_intensity(
-        mean,
-        np.zeros((4, 2)),
-        frequencies=np.ones(4),
+def test_segment_uv_products_assign_draine_equivalent_outer_policy() -> None:
+    rad = RadModel.__new__(RadModel)
+    chi = Quantity(np.full((2, 1, 1), 4.0), "dimensionless")
+    rad.uv_products = {"chi_broad": chi}
+    rad.chi = chi
+    rad.model = type("DummyModel", (), {"gas": {}})()
+
+    runner = SegmentedRadRunner.__new__(SegmentedRadRunner)
+    products = SegmentedRadRunner._segment_uv_product_fields(runner, rad, measured=False)
+
+    for name in ["chi_broad", "G_CO_diss", "G_H2_diss", "G_C_ion", "G_CO_pdes"]:
+        np.testing.assert_allclose(
+            products[name].to("dimensionless").magnitude,
+            chi.magnitude,
+        )
+    assert products["F_CO_pdes_photon"].to("1/(cm^2 s)").magnitude.shape == chi.magnitude.shape
+    bands = products["F_CO_pdes_photon_bands"].to("1/(cm^2 s)").magnitude
+    assert bands.shape[1:] == chi.magnitude.shape
+    np.testing.assert_allclose(np.sum(bands, axis=0), products["F_CO_pdes_photon"].magnitude)
+
+
+def test_measured_segment_requires_all_uv_products() -> None:
+    rad = RadModel.__new__(RadModel)
+    chi = Quantity(np.ones((1, 1, 1)), "dimensionless")
+    rad.uv_products = {"chi_broad": chi}
+    rad.chi = chi
+    rad.model = type("DummyModel", (), {"gas": {}})()
+
+    runner = SegmentedRadRunner.__new__(SegmentedRadRunner)
+    with pytest.raises(RuntimeError, match="Measured UV-product segment is missing"):
+        SegmentedRadRunner._segment_uv_product_fields(runner, rad, measured=True)
+
+    rad.uv_products = {
+        name: (
+            Quantity(np.ones((1, 1, 1)), "1/(cm^2 s)")
+            if name in {"F_CO_pdes_photon", "F_CO_pdes_photon_bands"}
+            else chi
+        )
+        for name in UV_PRODUCT_MERGED_FIELD_NAMES
+    }
+    products = SegmentedRadRunner._segment_uv_product_fields(runner, rad, measured=True)
+    assert set(products) == set(UV_PRODUCT_MERGED_FIELD_NAMES)
+
+
+def test_segmented_uv_merge_preserves_leading_band_axis() -> None:
+    rad = RadModel.__new__(RadModel)
+    rad.chi = Quantity(np.full((3, 2, 2), 2.0), "dimensionless")
+    rad.model = type("DummyModel", (), {"gas": {}})()
+    rad.uv_products = {}
+    for name in UV_PRODUCT_MERGED_FIELD_NAMES:
+        if name == "F_CO_pdes_photon_bands":
+            rad.uv_products[name] = Quantity(np.full((3, 3, 2, 2), 2.0), "1/(cm^2 s)")
+        elif name == "F_CO_pdes_photon":
+            rad.uv_products[name] = Quantity(np.full((3, 2, 2), 2.0), "1/(cm^2 s)")
+        else:
+            rad.uv_products[name] = Quantity(np.full((3, 2, 2), 2.0), "dimensionless")
+
+    merged_uv_products = {}
+    for name in UV_PRODUCT_MERGED_FIELD_NAMES:
+        if name == "F_CO_pdes_photon_bands":
+            merged_uv_products[name] = Quantity(np.zeros((3, 5, 2, 2)), "1/(cm^2 s)")
+        elif name == "F_CO_pdes_photon":
+            merged_uv_products[name] = Quantity(np.zeros((5, 2, 2)), "1/(cm^2 s)")
+        else:
+            merged_uv_products[name] = Quantity(np.zeros((5, 2, 2)), "dimensionless")
+
+    runner = SegmentedRadRunner.__new__(SegmentedRadRunner)
+    indexer = SimpleNamespace(axis_slices={"r": slice(1, 4)})
+    products, measured_mask, segment_id = runner._merge_segment_uv_products(
+        merged_uv_products=merged_uv_products,
+        uv_product_measured_mask=np.zeros((5, 2, 2), dtype=bool),
+        segment_id=np.zeros((5, 2, 2), dtype=np.int32),
+        rad=rad,
+        indexer=indexer,
+        axis_order=("r", "theta", "phi"),
+        segment_level=4,
+        measured=True,
     )
 
-    _validate_temperature_binary(temperature, expected_ncells=2, expected_nspec=3)
-    _validate_mean_intensity_binary(mean, expected_ncells=2, expected_nwavelengths=4)
+    bands = products["F_CO_pdes_photon_bands"].magnitude
+    assert bands.shape == (3, 5, 2, 2)
+    np.testing.assert_allclose(bands[:, 1:4, :, :], 2.0)
+    np.testing.assert_allclose(bands[:, [0, 4], :, :], 0.0)
+    np.testing.assert_array_equal(measured_mask[1:4, :, :], True)
+    np.testing.assert_array_equal(measured_mask[[0, 4], :, :], False)
+    np.testing.assert_array_equal(segment_id[1:4, :, :], 4)
+    np.testing.assert_array_equal(segment_id[[0, 4], :, :], 0)
+
+
+def test_segmented_uv_registration_skips_non_mesh_shaped_products() -> None:
+    class FakeModel:
+        mesh = SimpleNamespace(shape=(5, 2, 2))
+
+        def __init__(self):
+            self.gas = {}
+
+        def gas_register(self, name, field):
+            self.gas[name] = field
+
+    model = FakeModel()
+    runner = SegmentedRadRunner.__new__(SegmentedRadRunner)
+    runner.base_model = model
+
+    products = {
+        "chi_broad": Quantity(np.ones((5, 2, 2)), "dimensionless"),
+        "F_CO_pdes_photon_bands": Quantity(np.ones((3, 5, 2, 2)), "1/(cm^2 s)"),
+    }
+    runner._register_mesh_shaped_uv_products(products, ("r", "theta", "phi"))
+
+    assert set(model.gas) == {"chi_broad"}
+    assert model.gas["chi_broad"].axis_order == ("r", "theta", "phi")

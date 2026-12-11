@@ -1,10 +1,5 @@
 """Run the Cartesian wedge UV-weighting validation."""
 
-# db-keywords: shielding, healpix-columns, uv-products, validation, config, units, radmc3d, model, mesh, field
-# db-role: validation
-# db-scope: validation
-# db-purpose: Validation geometry, RADMC-3D transport, and GOW17 UV-weighting diagnostics.
-
 from __future__ import annotations
 
 import argparse

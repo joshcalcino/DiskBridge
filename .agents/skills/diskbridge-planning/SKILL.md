@@ -29,35 +29,28 @@ For a new plan, start from `.agents/skills/diskbridge-planning/assets/plan_templ
 ## Planning Process
 
 1. Identify the scientific or code-development goal.
-2. Identify affected modules.
-3. Identify likely capability keywords and inspect existing tagged code with
-   `python tools/diskbridge_agent/capability_map.py list --keyword <keyword>`.
-4. Search the generated symbol index for proposed function names and helper
-   concepts with `python tools/diskbridge_agent/capability_map.py symbols --query <text>`.
-5. Check `.agents/code_index/` and
-   `diskbridge_code_map/UTILITY_CONSOLIDATION_GUIDE.md` for known duplicate or
-   duplication-prone helpers before proposing new helpers.
-6. State whether the change reuses, extends, merges, or adds code.
-7. Separate structural changes from physics changes.
-8. Identify the canonical public APIs, config keys, file outputs, and array
+2. Identify affected modules and search existing code in `src/diskbridge/` directly before proposing new helpers or modules.
+3. State whether the change reuses, extends, merges, or adds code.
+4. Separate structural changes from physics changes.
+5. Identify the canonical public APIs, config keys, file outputs, and array
    shapes after the change. Do not assume superseded interfaces must remain
    accepted.
-9. Define implementation steps.
-10. Define fast pytest tests only for eligible reusable package/tooling behavior
-    and simple objective physics invariants. Never plan tests of example,
-    problem, project, campaign or validation pipelines.
-11. Classify evidence work before choosing a directory. Use
-    `validation/<case>/` only when the plan states (a) the scientific claim or
-    code behavior being tested, (b) its reference, benchmark, invariant,
-    controlled comparison, or explicit expected behavior, and (c) what result
-    supports or contradicts it. Runtime, data volume, plots, reports, and human
-    interpretation are not sufficient. Put descriptive measurements,
-    inventories, snapshot atlases, and exploratory plots beside the owning
-    example or project, normally `examples/<workflow>/plots/<analysis>/`.
-    Keep fast objective invariants in pytest.
-12. Define documentation updates.
-13. Define risks and human decisions.
-14. Define completion criteria.
+6. Define implementation steps.
+7. Define fast pytest tests only for eligible reusable package/tooling behavior
+   and simple objective physics invariants. Never plan tests of example,
+   problem, project, campaign or validation pipelines.
+8. Classify evidence work before choosing a directory. Use
+   `validation/<case>/` only when the plan states (a) the scientific claim or
+   code behavior being tested, (b) its reference, benchmark, invariant,
+   controlled comparison, or explicit expected behavior, and (c) what result
+   supports or contradicts it. Runtime, data volume, plots, reports, and human
+   interpretation are not sufficient. Put descriptive measurements,
+   inventories, snapshot atlases, and exploratory plots beside the owning
+   example or project, normally `examples/<workflow>/plots/<analysis>/`.
+   Keep fast objective invariants in pytest.
+9. Define documentation updates.
+10. Define risks and human decisions.
+11. Define completion criteria.
 
 ## RADMC-3D I/O Invariant
 
@@ -78,7 +71,6 @@ Every plan must include:
 - Affected code areas
 - Current behavior
 - Proposed behavior
-- Capability map review
 - Implementation steps
 - Tests
 - Validations
@@ -87,18 +79,6 @@ Every plan must include:
 - Risks and human decisions
 - Completion criteria
 - Progress log
-
-## Capability Map Review Requirements
-
-The plan's capability map review must state:
-
-- relevant keywords;
-- existing tagged code inspected;
-- generated symbol-index searches and what they found;
-- utility-consolidation guide entries inspected, when relevant;
-- reuse, extend, merge, or add decision;
-- new or updated source tags planned;
-- utility/helper module impact.
 
 ## Rules
 

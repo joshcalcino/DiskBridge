@@ -1,8 +1,3 @@
-# db-keywords: config, units, radmc3d, model, field, io
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for config, units, radmc3d, model.
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +6,6 @@ from dataclasses import fields
 import os
 import shutil
 import subprocess
-import numpy as np
 
 from diskbridge._logging import logger
 from diskbridge._units import Quantity

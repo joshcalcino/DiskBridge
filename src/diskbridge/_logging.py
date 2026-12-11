@@ -1,10 +1,5 @@
 """Logging."""
 
-# db-keywords: io, logging
-# db-role: canonical
-# db-scope: package
-# db-purpose: Logging.
-
 import logging
 import platform
 
@@ -17,9 +12,6 @@ console_handler = logging.StreamHandler()
 console_handler.setLevel(logging.INFO)
 
 console_format = logging.Formatter('%(levelname)s - %(funcName)s - %(message)s')
-file_format = logging.Formatter(
-    '%(asctime)s - %(levelname)s - %(funcName)s - %(message)s'
-)
 console_handler.setFormatter(console_format)
 
 logger.addHandler(console_handler)

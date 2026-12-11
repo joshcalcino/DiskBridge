@@ -1,8 +1,3 @@
-# db-keywords: units, model, mesh, coordinates, serialization, arrays
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for units, model, mesh, coordinates.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -66,16 +61,6 @@ def _allowed_axes(cs: CoordSystem) -> Tuple[str, ...]:
         return ("x", "y", "z")
 
 
-def _display_order(cs: CoordSystem) -> Tuple[str, ...]:
-    # purely cosmetic order for reporting/iteration
-    if cs == "spherical":
-        return ("r", "theta", "phi")
-    if cs == "polar":
-        return ("r", "phi")
-    if cs == "cartesian":
-        return ("x", "y", "z")
-
-
 # ---------- main Mesh ----------
 @dataclass(frozen=True, repr=False)
 class Mesh:
@@ -119,7 +104,7 @@ class Mesh:
 
     # ---------- canonical, explicit API ----------
     def axis_names(self) -> Tuple[str, ...]:
-        return _display_order(self.coord_system)
+        return _allowed_axes(self.coord_system)
 
     def axis(self, name: str) -> Axis:
         k = name.lower()
@@ -197,24 +182,6 @@ class Mesh:
         """Tuple of cell counts along all defined axes (in display order)."""
         counts = [self.ncell(a) for a in self.axis_names()]
         return tuple(c for c in counts if c is not None)
-
-    # Small read-only view for dot-access discovery
-    @property
-    def coords(self):
-        """
-        Docstring
-        """
-        class _CoordView:
-            __slots__ = ("_mesh",)
-            def __init__(self, m: "Mesh"): self._mesh = m
-            def __getattr__(self, key: str) -> Axis:
-                names = set(_allowed_axes(self._mesh.coord_system))
-                if key in names:
-                    return self._mesh.axis(key)
-                raise AttributeError(key)
-            def __dir__(self):
-                return list(_allowed_axes(self._mesh.coord_system))
-        return _CoordView(self)
 
     def __repr__(self) -> str:
         cells = ", ".join(f"{a}:{self.ncell(a) or 0}" for a in self.axis_names())
@@ -312,24 +279,7 @@ class Mesh:
             theta=Axis(edges=tedge),
             phi=Axis(edges=p_ax.edges, centers=p_ax.centers)
         )
-    
-    def add_theta_by_scale_height(
-        self,
-        ncol: int,
-        aspect_ratio: float,
-        zmax_over_H: float = 5.0
-    ) -> "Mesh":
-        """
-        Add theta axis to a spherical mesh using scale height-based grid.
-        Similar to to_spherical_by_scale_height but for spherical meshes without theta.
-        """
-        tedge = self._theta_edges_by_scale_height(ncol, aspect_ratio, zmax_over_H)
-        
-        # Return new mesh with theta axis added
-        new_axes = dict(self.axes)
-        new_axes["theta"] = Axis(edges=tedge)
-        return Mesh(self.coord_system, new_axes)
-    
+
     def rescale_length(self, factor: float) -> "Mesh":
         """
         Rescale all length-based axes by the given factor.
@@ -364,27 +314,4 @@ class Mesh:
             new_centers = ax.centers * factor if ax.centers is not None else None
             new_axes[name] = Axis(edges=new_edges, centers=new_centers)
         
-        return Mesh(self.coord_system, new_axes)
-    
-    def clip(self, bounds: Dict[str, Tuple[Optional[Quantity], Optional[Quantity]]]) -> "Mesh":
-        """
-        Clip mesh to given bounds along specified axes.
-        
-        Parameters
-        ----------
-        bounds : dict
-            Mapping from axis name to (min, max) bounds. Either bound can be None.
-            
-        Returns
-        -------
-        Mesh
-            New mesh with clipped axes
-            
-        Raises
-        ------
-        ValueError
-            If clipping removes all cells or if axis doesn't exist
-        """
-        from .clipping import compute_clip_indexer
-        _, new_axes = compute_clip_indexer(self, bounds)
         return Mesh(self.coord_system, new_axes)

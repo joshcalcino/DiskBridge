@@ -14,11 +14,6 @@ Numba-parallelized over cells. The linear solve uses
 ``np.linalg.solve`` on the stacked matrices.
 """
 
-# db-keywords: healpix-columns, nonlte, line-transfer, gas-temperature, radmc3d, mesh, ray-tracing, cache
-# db-role: canonical
-# db-scope: package
-# db-purpose: Statistical-equilibrium solver for non-LTE populations under HEALPix escape-probability closure.
-
 from __future__ import annotations
 
 import numpy as np
@@ -204,8 +199,6 @@ def solve_statistical_equilibrium(
     *,
     molecule: MoleculeData,
     Tgas_cand: np.ndarray,
-    n_species_cand: np.ndarray,
-    a_line_cand: np.ndarray,
     collider_dens_cand: np.ndarray,
     beta: np.ndarray,
     tbg_K: float,
@@ -333,24 +326,10 @@ def population_change_diagnostics(
     }
 
 
-def convergence_error(
-    f_new: np.ndarray,
-    f_old: np.ndarray,
-    *,
-    level_floor: float = 1.0e-12,
-) -> float:
-    return population_change_diagnostics(
-        f_new,
-        f_old,
-        level_floor=level_floor,
-    )["population_convergence_error"]
-
-
 __all__ = [
     "compute_line_center_opacity",
     "compute_collisional_rates",
     "build_rate_matrix_and_rhs",
     "solve_statistical_equilibrium",
-    "convergence_error",
     "population_change_diagnostics",
 ]

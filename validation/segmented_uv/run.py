@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """Run the full-domain and segmented UV RADMC-3D validation."""
 
-# db-keywords: uv-products, validation, radmc3d, model, mesh, field, plotting
-# db-role: validation
-# db-scope: validation
-# db-purpose: Compare full-domain and segmented UV radiation fields on a shared spherical model.
-
 from __future__ import annotations
 
 import argparse
@@ -215,8 +210,6 @@ def main() -> int:
         segmented_final_nphot_multiplier=args.segmented_final_nphot_multiplier,
         force=False,
         max_splits=args.max_splits,
-        diagnostic_plots=True,
-        plots_dir=plots_dir / "segmented_rt",
     )
 
     segmented_mode = str(result_seg.get("mode", "unknown"))
@@ -426,7 +419,6 @@ def main() -> int:
     print(f"wrote: {plots_dir / 'metrics.json'}")
     print(f"wrote: {plots_dir / 'compare_radial_profiles.png'}")
     print(f"wrote: {plots_dir / 'uv_products'}")
-    print(f"wrote: {plots_dir / 'segmented_rt'}")
 
     return 0
 

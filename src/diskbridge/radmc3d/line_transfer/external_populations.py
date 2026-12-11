@@ -13,11 +13,6 @@ escape-probability statistical-equilibrium solver. It:
    manifest.
 """
 
-# db-keywords: shielding, healpix-columns, gow17, nonlte, line-transfer, gas-temperature, units, radmc3d, model, mesh, field
-# db-role: helper
-# db-scope: package
-# db-purpose: External non-LTE level populations for RADMC-3D ``lines_mode = 50``.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -170,7 +165,7 @@ def _species_abundance_per_h_nucleus(result, species: str) -> np.ndarray:
     return _field_to_f64(abundances[species], unit="dimensionless")
 
 
-def _collider_density_cm3(result, name: str, opr: float | None = None) -> np.ndarray:
+def _collider_density_cm3(result, name: str) -> np.ndarray:
     """Return collider number density for the strict GOW17/LAMDA labels.
 
     ``h2`` is computed as ``p-h2 + o-h2`` if necessary.
@@ -178,14 +173,11 @@ def _collider_density_cm3(result, name: str, opr: float | None = None) -> np.nda
     nds = result.number_densities
     if name in nds:
         return _field_to_f64(nds[name], unit="cm^-3")
-    if name == "h2":
-        if "p-h2" in nds and "o-h2" in nds:
-            return (
-                _field_to_f64(nds["p-h2"], unit="cm^-3")
-                + _field_to_f64(nds["o-h2"], unit="cm^-3")
-            )
-        if "h2" in nds:
-            return _field_to_f64(nds["h2"], unit="cm^-3")
+    if name == "h2" and "p-h2" in nds and "o-h2" in nds:
+        return (
+            _field_to_f64(nds["p-h2"], unit="cm^-3")
+            + _field_to_f64(nds["o-h2"], unit="cm^-3")
+        )
     raise KeyError(
         f"Cannot resolve collider {name!r} from chemistry_result.number_densities"
     )
@@ -273,7 +265,6 @@ def _velocity_range_diagnostics(velocity_xyz: np.ndarray) -> dict[str, list[floa
 
 def _gas_velocity_components_cm_s(rad) -> tuple:
     mesh = rad.model.mesh
-    gas = rad.model.gas
     if mesh.coord_system == "spherical":
         names = ("vr", "vtheta", "vphi")
     elif mesh.coord_system == "cartesian":
@@ -1274,8 +1265,6 @@ def solve_and_write_healpix_levelpop(
         f_new = solve_statistical_equilibrium(
             molecule=molecule,
             Tgas_cand=Tgas_cand,
-            n_species_cand=n_species_cand,
-            a_line_cand=a_line_cand,
             collider_dens_cand=collider_dens_cand,
             beta=beta,
             tbg_K=float(config.tbg_K),

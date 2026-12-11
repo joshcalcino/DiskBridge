@@ -1,8 +1,3 @@
-# db-keywords: uv-products, gow17, disk-mask, gas-temperature, config, units, radmc3d, chemistry, model, field, api, hashing
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for uv-products, gow17, disk-mask, gas-temperature.
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional, Sequence
@@ -16,7 +11,7 @@ if TYPE_CHECKING:
 
 from diskbridge._logging import logger
 from diskbridge.chemistry.types import ChemistryResult
-from diskbridge.chemistry.registry import available_models, get_model_callable
+from diskbridge.chemistry.registry import get_model_callable
 from diskbridge.chemistry.models.gow17.cache import _gow17_cache_context
 from diskbridge.chemistry.models.gow17.io import add_default_line_colliders_from_gow17
 from diskbridge.chemistry.models.gow17.validation import _gow17_validation_summary
@@ -132,18 +127,12 @@ def load_chemistry_outputs(
     )
 
 
-def _attach_chemistry_result_to_model(rad: 'RadModel', result: ChemistryResult) -> None:
-    attach_chemistry_result_to_model(rad, result)
-
-
 def run_chemistry(
     rad: 'RadModel',
     model: str,
     config: Optional[dict] = None,
     write: bool = False,
     output_dir: Optional[Path] = None,
-    diagnostic_plots: bool = False,
-    plots_dir: Optional[Path] = None,
     load_existing: bool = False,
     force: bool = False,
     use_cache: bool = True,
@@ -168,10 +157,6 @@ def run_chemistry(
         Whether to write number density outputs (default: False)
     output_dir : Path, optional
         Output directory for writing (default: rad.model_dir)
-    diagnostic_plots : bool, optional
-        Whether to make diagnostic plots after chemistry completes.
-    plots_dir : Path, optional
-        Directory for diagnostic plots. Defaults to ``output_dir / "plots"``.
     load_existing : bool, optional
         Load saved chemistry outputs from ``output_dir`` instead of running the
         chemistry model.
@@ -232,14 +217,7 @@ def run_chemistry(
             result = None
 
         if result is None:
-            try:
-                model_fn = get_model_callable(model_lower)
-            except ValueError:
-                available = ", ".join(available_models())
-                raise ValueError(
-                    f"Unknown chemistry model: {model!r}. "
-                    f"Available models: {available}"
-                )
+            model_fn = get_model_callable(model_lower)
             model_config = dict(config)
             model_config.setdefault("_output_dir", str(output_path))
             result = model_fn(rad, model_config)
@@ -247,11 +225,10 @@ def run_chemistry(
     if model_lower in {"gow17", "gow17_slab_equilibrium"}:
         result = add_default_line_colliders_from_gow17(
             result,
-            rad=rad,
             opr=config.get("line_h2_opr", 3.0),
         )
 
-    _attach_chemistry_result_to_model(rad, result)
+    attach_chemistry_result_to_model(rad, result)
     
     if write and result.number_densities and (not load_existing or model_lower == "gow17"):
         write_many(rad, result.number_densities, output_path)
@@ -260,13 +237,6 @@ def run_chemistry(
         write_gas_temperature(rad, output_dir=output_path, binary=True)
 
     result.meta["loaded_from_cache"] = bool(loaded_from_cache or load_existing)
-
-    if diagnostic_plots:
-        from diskbridge.visualization.diagnostics import make_chemistry_diagnostic_plots
-
-        plot_output_dir = Path(plots_dir) if plots_dir is not None else output_path / "plots"
-        made = make_chemistry_diagnostic_plots(rad, result, plot_output_dir)
-        result.meta["diagnostic_plots"] = [str(path) for path in made]
 
     if write:
         output_path.mkdir(parents=True, exist_ok=True)

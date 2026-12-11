@@ -1,8 +1,3 @@
-# db-keywords: units, model, mesh, field, coordinates, serialization
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for units, model, mesh, field.
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -65,17 +60,6 @@ def _make_mesh_like(mesh: Mesh, edges: Mapping[str, Quantity]) -> Mesh:
             r=Axis(edges=edges["r"]),
             theta=Axis(edges=edges["theta"]),
             phi=Axis(edges=edges["phi"]),
-        )
-    if mesh.coord_system == "polar":
-        return Mesh.polar(
-            r=Axis(edges=edges["r"]),
-            phi=Axis(edges=edges["phi"]),
-        )
-    if mesh.coord_system == "cartesian":
-        return Mesh.cartesian(
-            x=Axis(edges=edges["x"]),
-            y=Axis(edges=edges["y"]),
-            z=Axis(edges=edges["z"]),
         )
     raise ValueError(f"Unsupported coordinate system: {mesh.coord_system!r}")
 

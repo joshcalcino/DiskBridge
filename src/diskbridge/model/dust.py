@@ -4,21 +4,16 @@ This module provides dust grain distribution modeling with power-law size distri
 memory-efficient storage for gas-proportional dust, and integration with radmc3d.
 """
 
-# db-keywords: dust, gas-temperature, config, units, radmc3d, model, field, coordinates, mesh
-# db-role: helper
-# db-scope: package
-# db-purpose: Dust grain submodel for DiskBridge.
-
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, Optional, Callable, List, Literal, Union
+from typing import TYPE_CHECKING, Dict, Optional, List, Literal, Union
 import numpy as np
 from scipy.special import erfcx
 
 from diskbridge._units import Quantity, units
 from diskbridge._logging import logger
 from diskbridge.model.field import Field
-from diskbridge.model.disk import scale_height, keplerian_frequency
+from diskbridge.model.disk import keplerian_frequency
 from diskbridge._params import canonicalize_dust_params
 from diskbridge.model.dust_opacity import DustOpacity
 
@@ -28,9 +23,8 @@ if TYPE_CHECKING:
 # Import SubModel for inheritance
 from .core import SubModel
 
-k_B = units('k_B')  # Boltzmann constant
-m_H = units('m_H')  # Hydrogen mass
-G = units('G')      # Gravitational constant
+k_B = units("k_B")  # Boltzmann constant
+m_H = units("m_H")  # Hydrogen mass
 
 PAH_N_C_DEFAULT = 54
 PAH_N_H_DEFAULT = 18
@@ -424,7 +418,6 @@ class DustBin:
         self.species_grain_density = density_material
         self.opacity = opacity
         self.opacity_species = f"{opacity.species_name}{bin_index}"
-        self._stored_fields: Dict[str, Field] = {}
         
     def __getitem__(self, key: str) -> Field:
         """Access fields for this bin (e.g., bin['density']).
@@ -437,10 +430,7 @@ class DustBin:
         """
         if key == 'density':
             return self._get_density()
-        elif key in self._stored_fields:
-            return self._stored_fields[key]
-        else:
-            raise KeyError(f"Field '{key}' not available for dust bin {self.name}")
+        raise KeyError(f"Field '{key}' not available for dust bin {self.name}")
             
     def _get_density(self) -> Field:
         """Get dust density field for this bin."""
@@ -634,7 +624,6 @@ class Dust(SubModel):
         
         # Dust-specific fields
         self._dust_fields: Dict[str, Field] = {}
-        self._lazy_builders: Dict[str, Callable[[], Field]] = {}
         self._bins: Dict[str, DustBin] = {}
         
         # Multi-component support
@@ -1199,94 +1188,7 @@ class Dust(SubModel):
         if not np.isfinite(sigma) or sigma <= 0.0:
             raise RuntimeError("Invalid ISM H2 formation surface reference")
         return Quantity(sigma, "cm^2")
-        
-    def _compute_dust_scale_height(
-        self,
-        gas_scale_height: Quantity,
-        stokes_number: Quantity,
-    ) -> Quantity:
-        """Compute dust scale height from settling-diffusion equilibrium.
-        
-        H_d / H_g = sqrt(delta / (St + delta))
-        
-        Following Youdin & Lithwick (2007), with turbulent diffusion parameter delta.
-        For Schmidt number Sc ~ 1, delta ~ alpha.
-        
-        Args:
-            gas_scale_height: Gas scale height H_g
-            stokes_number: Stokes number
-            
-        Returns:
-            Dust scale height H_d
-        """
-        if self.delta is None:
-            raise ValueError("delta parameter not set (required for settling mode)")
-            
-        delta = self.delta
-        
-        # Handle Quantity arrays
-        if isinstance(stokes_number, Quantity):
-            St_mag = stokes_number.magnitude
-        else:
-            St_mag = stokes_number
-            
-        # Compute scale height ratio
-        ratio = np.sqrt(delta / (St_mag + delta))
-        
-        H_d = gas_scale_height * ratio
-        
-        return H_d
-        
-    def _compute_gas_scale_height(self) -> Quantity:
-        # FLAG THIS FOR FUTURE CONSIDERATION
-        """Compute gas scale height H = c_s / Omega_K.
-        
-        Returns:
-            Gas scale height as function of radius
-        """
-        mesh = self.parent.mesh
-        
-        # Get radial coordinates
-        r = mesh.centers('r')
-        
-        # Option 1: Use disk parameters if available
-        if self.parent.disk is not None:
-            h0 = self.parent.disk.parameters.get('aspectratio')
-            fl = self.parent.disk.parameters.get('flaringindex', 0.0)
-            r0 = self.parent.disk.parameters.get('r0')
-            
-            if h0 is not None and r0 is not None:
-                H = scale_height(r, h0, r0, fl)
-                return H
-                
-        # Option 2: Compute from temperature and stellar mass
-        if 'temperature' in self.parent.gas:
-            temp = self.parent.gas['temperature'].data
-            
-            # Get stellar mass
-            M_star = units('solar_mass').to('g')
-            if hasattr(self.parent, 'variables'):
-                if 'mstar' in self.parent.variables:
-                    M_star = self.parent.variables['mstar']
-                    
-            # Keplerian frequency (1D array)
-            Omega_K_1d = keplerian_frequency(r, M_star)
-            
-            # Sound speed (3D array)
-            mu = self.mean_molecular_weight
-            c_s = np.sqrt(k_B * temp / (mu * m_H))
-            
-            # Broadcast Omega_K to match c_s shape 
-            phi = mesh.centers('phi')
-            theta = mesh.centers('theta')
-            Omega_K = np.meshgrid(Omega_K_1d, theta, phi, indexing='ij')[0]
-            
-            # Scale height (3D array)
-            H = c_s / Omega_K
-            return H
-            
-        raise ValueError("Cannot compute scale height: no disk parameters or temperature")
-    
+
     def _compute_bin_density(self, bin_index: int) -> Field:
         """Compute dust density field for a specific size bin.
         
@@ -1547,6 +1449,42 @@ class Dust(SubModel):
             quantity=first_field.quantity,
             axis_order=first_field.axis_order,
         )
+
+    def component_density_fields(self) -> Dict[int, Field]:
+        """Return total dust mass-density fields summed per dust component.
+
+        Returns
+        -------
+        dict of int to Field
+            Mapping from component index (``0, 1, ...``) to the summed
+            mass-density ``Field`` across all size bins belonging to that
+            component. Returns an empty dict if no dust bins are configured.
+        """
+        if not self._bins:
+            return {}
+
+        totals: Dict[int, Quantity] = {}
+        first_field: Optional[Field] = None
+        for bin_name, dust_bin in self._bins.items():
+            density = dust_bin["density"]
+            if first_field is None:
+                first_field = density
+            comp_idx = int(self._global_bins[bin_name][0]) if bin_name in self._global_bins else 0
+            if comp_idx not in totals:
+                totals[comp_idx] = density.data.copy()
+            else:
+                totals[comp_idx] = totals[comp_idx] + density.data
+
+        assert first_field is not None
+        return {
+            comp_idx: Field(
+                data=data,
+                quantity=first_field.quantity,
+                axis_order=first_field.axis_order,
+                attrs={"source": "dust_component_bins", "component_index": comp_idx},
+            )
+            for comp_idx, data in sorted(totals.items())
+        }
             
     def register(self, name: str, field: Field) -> None:
         """Register a dust field (for explicitly stored dust fields).
@@ -1588,22 +1526,12 @@ class Dust(SubModel):
             return self._get_total_dust_density()
             
         # Check for bin access
-        if key.startswith("bin_") or key.startswith("bin"):
-            # Normalize key (handle both 'bin_0' and 'bin0')
-            if "_" not in key:
-                key = f"bin_{key[3:]}"
-            if key in self._bins:
-                return self._bins[key]
+        if key in self._bins:
+            return self._bins[key]
                 
         # Check explicit fields
         if key in self._dust_fields:
             return self._dust_fields[key]
-            
-        # Check lazy builders
-        if key in self._lazy_builders:
-            field = self._lazy_builders[key]()
-            self._dust_fields[key] = field
-            return field
                 
         raise KeyError(f"Dust field or bin '{key}' not found")
         
@@ -1611,19 +1539,13 @@ class Dust(SubModel):
         """Check if a dust field or bin exists."""
         if key == 'density' and self.distribution is not None:
             return True
-        if key.startswith("bin"):
-            # Normalize key
-            if "_" not in key:
-                key = f"bin_{key[3:]}"
-            return key in self._bins
-        return (
-            key in self._dust_fields or
-            key in self._lazy_builders
-        )
+        if key in self._bins:
+            return True
+        return key in self._dust_fields
         
     def keys(self):
         """Return available dust field and bin names."""
-        keys = list(self._dust_fields.keys()) + list(self._lazy_builders.keys())
+        keys = list(self._dust_fields.keys())
         if self.distribution is not None:
             keys.append('density')  # Total density always available
             keys.extend(self._bins.keys())

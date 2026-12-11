@@ -12,21 +12,17 @@ The class handles:
 This mirrors the structure of radmc3dPy.molecule but adapted for DiskBridge.
 """
 
-# db-keywords: line-transfer, config, units, radmc3d, mesh, field, io
-# db-role: canonical
-# db-scope: package
-# db-purpose: RADMC-3D molecule data handler.
-
 from __future__ import annotations
 from typing import Optional
 from pathlib import Path
 import numpy as np
 
 from diskbridge._logging import logger
-from diskbridge._units import units, Quantity
+from diskbridge._units import units
 
-# Physical constants from config (Pint Quantities)
-h = units('h'); c = units('c'); k_B = units('k_B')
+# Physical constants from Pint built-ins
+h = units("planck_constant")
+c = units("speed_of_light")
 
 
 class RadMolecule:
@@ -234,139 +230,6 @@ class RadMolecule:
                    f"{self.nlev} levels, {self.nlin} lines")
         
         return True
-    
-    def getPartitionFunction(
-        self,
-        temp: Optional[np.ndarray] = None,
-        tmin: Optional[float] = None,
-        tmax: Optional[float] = None,
-        ntemp: Optional[int] = None,
-        tlog: bool = True
-    ) -> None:
-        """Calculate partition function at a temperature grid.
-        
-        Computes Q(T) = sum_i g_i exp(-E_i / k_B T) where the sum is over
-        all energy levels.
-        
-        Parameters
-        ----------
-        temp : ndarray, optional
-            Temperature array in K. If provided, tmin/tmax/ntemp are ignored.
-        tmin : float, optional
-            Minimum temperature in K (used if temp is None)
-        tmax : float, optional
-            Maximum temperature in K (used if temp is None)
-        ntemp : int, optional
-            Number of temperature points (used if temp is None)
-        tlog : bool, optional
-            If True, use logarithmic spacing (default: True)
-            
-        Raises
-        ------
-        ValueError
-            If neither temp nor (tmin, tmax, ntemp) is provided
-        """
-        if temp is None:
-            if tmin is None or tmax is None or ntemp is None:
-                raise ValueError('Must provide either temp or (tmin, tmax, ntemp)')
-            grid = (tmin * (tmax / tmin) ** (np.arange(ntemp) / (ntemp - 1))
-                    if tlog else
-                    tmin + (tmax - tmin) * (np.arange(ntemp) / (ntemp - 1)))
-            self.temp = grid * units('K')
-        else:
-            if isinstance(temp, Quantity):
-                self.temp = temp.to('K')
-            else:
-                arr = np.array([temp], dtype=np.float64) if isinstance(temp, (float, int)) else np.array(temp, dtype=np.float64)
-                self.temp = arr * units('K')
-        
-        # Compute partition function (pfunc is dimensionless floats)
-        self.pfunc = np.zeros(len(self.temp), dtype=np.float64)
-        for it in range(len(self.temp)):
-            x = (self.energy / (k_B * self.temp[it])).to('dimensionless').magnitude
-            self.pfunc[it] = np.sum(self.wgt * np.exp(-x))
-        
-        logger.info(f"Computed partition function for {len(self.temp)} temperatures: "
-                   f"T=[{self.temp.min():.1f}, {self.temp.max():.1f}] K")
-    
-    def getLineInfo(self, iline: int) -> dict:
-        """Get information about a specific line.
-        
-        Parameters
-        ----------
-        iline : int
-            Line index (0-indexed)
-            
-        Returns
-        -------
-        dict
-            Dictionary with line properties
-        """
-        if iline < 0 or iline >= self.nlin:
-            raise ValueError(f"Line index {iline} out of range [0, {self.nlin})")
-        eup_K = (self.energy[self.iup[iline] - 1] / k_B).to('K').magnitude
-        
-        return {
-            'iline': iline,
-            'iup': self.iup[iline],
-            'ilow': self.ilow[iline],
-            'frequency_Hz': self.freq[iline].to('Hz').magnitude,
-            'wavelength_micron': self.lam[iline].to('micron').magnitude,
-            'Aul_Hz': self.aud[iline],
-            'Eup_K': eup_K
-        }
-    
-    def getLinesInRange(
-        self,
-        freq_min: Optional[float] = None,
-        freq_max: Optional[float] = None,
-        lam_min: Optional[float] = None,
-        lam_max: Optional[float] = None
-    ) -> np.ndarray:
-        """Get line indices within a frequency or wavelength range.
-        
-        Parameters
-        ----------
-        freq_min : float, optional
-            Minimum frequency in Hz
-        freq_max : float, optional
-            Maximum frequency in Hz
-        lam_min : float, optional
-            Minimum wavelength in microns
-        lam_max : float, optional
-            Maximum wavelength in microns
-            
-        Returns
-        -------
-        ndarray
-            Array of line indices matching the criteria
-            
-        Raises
-        ------
-        ValueError
-            If neither frequency nor wavelength range is specified
-        """
-        if freq_min is not None or freq_max is not None:
-            # Use frequency range (inputs in Hz)
-            mask = np.ones(self.nlin, dtype=bool)
-            if freq_min is not None:
-                mask &= self.freq >= freq_min * units('Hz')
-            if freq_max is not None:
-                mask &= self.freq <= freq_max * units('Hz')
-        elif lam_min is not None or lam_max is not None:
-            # Use wavelength range (inputs in microns)
-            mask = np.ones(self.nlin, dtype=bool)
-            if lam_min is not None:
-                mask &= self.lam >= lam_min * units('micron')
-            if lam_max is not None:
-                mask &= self.lam <= lam_max * units('micron')
-        else:
-            raise ValueError('Must specify either frequency or wavelength range')
-        
-        indices = np.where(mask)[0]
-        logger.info(f"Found {len(indices)} lines in specified range")
-        
-        return indices
     
     def getTransitionIndex(self, J_upper: int, J_lower: Optional[int] = None) -> int:
         """Get line index for a specific rotational transition.

@@ -1,8 +1,3 @@
-# db-keywords: gow17, nonlte, line-transfer, gas-temperature, config, radmc3d, field, io, serialization
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for gow17, nonlte, line-transfer, gas-temperature.
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -117,8 +112,6 @@ def _stage_clipped_gas_temperature(
     }
 
 
-# db-keywords: nonlte, line-transfer, radmc3d
-# db-role: entrypoint
 def prepare_nonlte_line_run(
     *,
     source_inputs_dir: str | Path,
@@ -278,8 +271,6 @@ def prepare_nonlte_line_run(
     return work
 
 
-# db-keywords: nonlte, line-transfer, radmc3d
-# db-role: entrypoint
 def prepare_external_population_line_run(
     *,
     source_inputs_dir: str | Path,

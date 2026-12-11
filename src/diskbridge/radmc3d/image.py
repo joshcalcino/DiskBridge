@@ -6,20 +6,17 @@ and writing FITS files with proper WCS headers.
 This is adapted from radmc3dPy.image but simplified to focus on FITS output.
 """
 
-# db-keywords: gow17, nonlte, line-transfer, gas-temperature, config, units, radmc3d, model, mesh, field
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: RADMC-3D image handler for DiskBridge.
-
 from __future__ import annotations
-from typing import Optional, Dict, Any
+from typing import Optional, Any
 from pathlib import Path
+import re
 import numpy as np
 import shutil
 import datetime
 
 from astropy.io import fits
 from diskbridge._logging import logger
+from diskbridge._units import Quantity
 from .utils import _extract_radmc_errors, create_radmc3d_symlinks, cleanup_symlink_paths, run_radmc3d_and_log
 from .run import ensure_temperature_symlink
 from .colliders import gow17_lamda_colliders, install_validated_molecule_file
@@ -33,6 +30,79 @@ from .molecule import RadMolecule
 C_LIGHT = diskbridge.units('c').to('cm/s').magnitude
 PC = diskbridge.units('pc').to('cm').magnitude
 AU = diskbridge.units('au').to('cm').magnitude
+
+_FITS_EXP_RE = re.compile(r"([A-Za-z]+)([+-]?\d+)")
+
+
+def _fits_unit_to_pint(unit_str: str) -> str:
+    """Normalize FITS-style unit strings (e.g. ``'m s-1'``) for Pint."""
+    text = str(unit_str).strip()
+    if not text:
+        return "km/s"
+    if "/" not in text and "*" not in text and "^" not in text:
+        tokens = [_FITS_EXP_RE.sub(r"\1**\2", tok) for tok in text.split()]
+        return " * ".join(tokens)
+    return text
+
+
+def read_line_fits_cube(path: str | Path) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Read a line-image FITS cube as ``(nchan, ny, nx)`` with km/s velocities.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Path to a 2D, 3D, or 4D (Stokes) FITS line cube.
+
+    Returns
+    -------
+    cube : ndarray
+        Image data as float64 with shape ``(nchan, ny, nx)``.
+    velocities : ndarray
+        Channel velocity axis in ``km/s`` (converted via Pint from ``CUNIT3``).
+    meta : dict
+        Compact metadata dictionary containing ``path``, ``shape``, ``bunit``,
+        ``restfrq_hz``, ``velocity_unit``, ``source_velocity_unit``, and
+        ``header``.
+
+    Raises
+    ------
+    ValueError
+        If the squeezed FITS data does not have 2 or 3 dimensions.
+    """
+    path = Path(path)
+    with fits.open(path) as hdul:
+        data = np.asarray(hdul[0].data, dtype=np.float64)
+        header = hdul[0].header.copy()
+
+    squeezed = np.squeeze(data)
+    if squeezed.ndim == 2:
+        cube = squeezed[np.newaxis, ...]
+    elif squeezed.ndim == 3:
+        cube = squeezed
+    else:
+        raise ValueError(f"Cannot interpret {path} as a line cube; shape={data.shape}")
+
+    nchan = cube.shape[0]
+    crval = float(header.get("CRVAL3", 0.0))
+    cdelt = float(header.get("CDELT3", 1.0))
+    crpix = float(header.get("CRPIX3", 1.0))
+    source_velocity_unit = str(header.get("CUNIT3", "km/s")).strip() or "km/s"
+    velocity_scale = float(
+        Quantity(1.0, _fits_unit_to_pint(source_velocity_unit)).to("km/s").magnitude
+    )
+    velocities = (
+        crval + (np.arange(nchan, dtype=float) + 1.0 - crpix) * cdelt
+    ) * velocity_scale
+    meta = {
+        "path": str(path),
+        "shape": list(cube.shape),
+        "bunit": header.get("BUNIT", ""),
+        "restfrq_hz": float(header["RESTFRQ"]) if "RESTFRQ" in header else None,
+        "velocity_unit": "km/s",
+        "source_velocity_unit": source_velocity_unit,
+        "header": header,
+    }
+    return cube, velocities, meta
 
 
 def _line_mode_uses_gas_temperature(line_mode: int) -> bool:
@@ -330,9 +400,6 @@ class RadImage:
         ...               coord='16h32m22s -24d28m30s',
         ...               object_name='HD_163296')
         """
-        if fits is None:
-            raise ImportError("astropy.io.fits is required for FITS writing")
-            
         fname = Path(fname)
         logger.info(f"Writing FITS file: {fname}")
         

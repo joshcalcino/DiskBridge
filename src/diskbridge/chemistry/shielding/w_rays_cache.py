@@ -25,11 +25,6 @@ maybe_ensure_W_rays
     Resolve prerequisites from rad/params and call ensure_W_rays if possible.
 """
 
-# db-keywords: shielding, healpix-columns, uv-products, config, units, radmc3d, chemistry, model, mesh
-# db-role: helper
-# db-scope: package
-# db-purpose: Cache and reuse directional UV weights (W_rays) across shielding iterations.
-
 from __future__ import annotations
 
 import os
@@ -322,7 +317,6 @@ def ensure_W_rays(
     kext_uv: np.ndarray,
     chi_ext0: float,
     star_uv_luminosity_erg_s: float,
-    cache_dir: str | None = None,
     uv_product: str = "chi",
     chunk_size: int | None = None,
     memory_budget_gib: float | None = None,
@@ -350,9 +344,6 @@ def ensure_W_rays(
         External UV field strength in Draine units.
     star_uv_luminosity_erg_s : float
         Total stellar UV luminosity in erg/s.
-    cache_dir : str or None, optional
-        Directory for HEALPix geometry / column caching (passed through to
-        ``compute_uv_direction_weights_healpix``).
     chunk_size : int or None, optional
         Number of candidate cells per UV-weight build chunk.
     memory_budget_gib : float or None, optional
@@ -500,7 +491,6 @@ def ensure_W_rays(
             memory_budget_gib=memory_budget_gib,
             keep_debug_arrays=keep_debug_arrays,
             keep_closure_diagnostics=keep_closure_diagnostics,
-            cache_dir=cache_dir,
         )
     )
 

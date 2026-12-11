@@ -1,8 +1,3 @@
-# db-keywords: line-transfer, config, radmc3d, io, paths, molecule-data
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for line-transfer, config, radmc3d, io.
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -58,6 +53,3 @@ def write_lines_inp(path: str | Path, species_config: SpeciesLineConfig) -> Path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(lines_inp_content(species_config))
     return path
-
-
-expected_lines_inp_content = lines_inp_content

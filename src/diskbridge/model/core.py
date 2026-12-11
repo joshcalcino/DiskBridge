@@ -1,11 +1,6 @@
-# db-keywords: units, model, mesh, field, coordinates, io
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for units, model, mesh, field.
-
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union, TYPE_CHECKING
+from typing import Any, Dict, Mapping, Optional, Tuple, Union, TYPE_CHECKING
 from pathlib import Path
 import numpy as np
 
@@ -14,7 +9,6 @@ from .field import Field
 from diskbridge._logging import logger
 from diskbridge._units import Quantity, units
 from .utils import validate_field_against_mesh, field_data_as_order
-from .clipping import compute_clip_indexer
 
 if TYPE_CHECKING:
     from .disk import Disk
@@ -40,9 +34,6 @@ class Model:
         self.gas: Optional['SubModel'] = None
         self.disk: Optional['Disk'] = None
         self.dust: Optional['Dust'] = None
-        
-    def get_variables(self) -> Dict[str, Any]:
-        return dict(self.variables)
 
     def gas_register(self, name: str, field: Field) -> None:
         # validate against the model's single mesh
@@ -65,28 +56,6 @@ class Model:
                 attrs=field.attrs,
             ),
         )
-
-    def gas_register_lazy(self, name: str, builder: Callable[[], Field]) -> None:
-        def _builder() -> Field:
-            field = builder()
-            validate_field_against_mesh(field, self.mesh)  # type: ignore[arg-type]
-            target = self.mesh.axis_names()  # type: ignore[union-attr]
-            if field.axis_order != target:
-                logger.warning(
-                    "gas_register_lazy canonicalizing field '%s' axis_order %s -> %s",
-                    name,
-                    field.axis_order,
-                    target,
-                )
-            data = field_data_as_order(field, target)
-            return Field(
-                quantity=field.quantity,
-                data=data,
-                axis_order=target,
-                attrs=field.attrs,
-            )
-
-        self.gas.register_lazy(name, _builder)
 
     def validate_canonical_axis_orders(self, *, include_dust: bool = True) -> None:
         target = self.mesh.axis_names()  # type: ignore[union-attr]
@@ -307,28 +276,7 @@ class Model:
                 model.disk.mesh = model.mesh
 
         return apply_load_transforms(model)
-    
-    def set_mask_from_geometry(
-        self,
-        r_min: Optional[Quantity] = None,
-        r_max: Optional[Quantity] = None,
-        theta_min: Optional[Quantity] = None,
-        theta_max: Optional[Quantity] = None,
-        honrmax: Optional[float] = None,
-        is_a_disk: bool = False,
-    ) -> SubModel:
-        from .masking import set_mask_from_geometry as _set_mask_from_geometry
-        
-        return _set_mask_from_geometry(
-            self,
-            r_min=r_min,
-            r_max=r_max,
-            theta_min=theta_min,
-            theta_max=theta_max,
-            honrmax=honrmax,
-            is_a_disk=is_a_disk,
-        )
-    
+
     def set_mask_from_joos_disk(
         self,
         *,
@@ -498,7 +446,6 @@ class SubModel:
         self.mesh = parent.mesh
         self.coord_system = parent.coord_system
         self._fields: Dict[str, Field] = {}
-        self._lazy: Dict[str, Callable[[], Field]] = {}
 
         # SubModel specific properties
         self.mask: Optional[Field] = None
@@ -508,9 +455,6 @@ class SubModel:
     def register(self, name: str, field: Field) -> None:
         validate_field_against_mesh(field, self.mesh)  # type: ignore[arg-type]
         self._fields[name] = field
-
-    def register_lazy(self, name: str, builder: Callable[[], Field]) -> None:
-        self._lazy[name] = builder
 
     # Mapping-like API
     def __getitem__(self, key: str) -> Field:
@@ -526,17 +470,13 @@ class SubModel:
 
         if key in self._fields:
             return self._fields[key]
-        if key in self._lazy:
-            field = self._lazy[key]()
-            self._fields[key] = field
-            return field
         raise KeyError(key)
 
     def __setitem__(self, key: str, value: Field) -> None:
         self._fields[key] = value
 
     def __contains__(self, key: str) -> bool:
-        return key in self._fields or key in self._lazy
+        return key in self._fields
 
     def keys(self):
         return self._fields.keys()
@@ -559,29 +499,6 @@ class SubModel:
             mask=self.mask,
             is_disk_region=self.is_disk_region,
         )
-    
-    def anti_mask(self) -> "SubModel":
-        """Create a new SubModel with the complement of this submodel's mask.
-        
-        Returns:
-            SubModel with inverted mask
-        """
-        if self.mask is None:
-            raise ValueError("This SubModel has no mask, cannot create an anti-mask")
-        
-        # Compute boolean complement
-        mask_bool = self.mask.data.magnitude.astype(bool)
-        other_bool = ~mask_bool
-        
-        # Use parent model's set_mask_from_array method
-        other = self.parent.set_mask_from_array(other_bool, is_a_disk=False)
-        
-        logger.info(
-            f"Created complement region: {np.sum(other_bool)} / {other_bool.size} cells "
-            f"({100*np.sum(other_bool)/other_bool.size:.1f}%)"
-        )
-        
-        return other
 
 
 def puff_up_model(

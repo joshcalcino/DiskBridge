@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """Generate diagnostics from saved full-domain and segmented UV runs."""
 
-# db-keywords: uv-products, validation, radmc3d, visualization, plotting
-# db-role: validation
-# db-scope: validation
-# db-purpose: Compare saved segmented UV fields and joins against the full-domain reference.
-
 from __future__ import annotations
 
 import argparse
@@ -402,10 +397,7 @@ def main() -> int:
         raise FileNotFoundError(f"Missing full segmented grid: {segmented_grid}")
     segmented_model = _build_model_from_amr_grid(segmented_grid)
     rad_segmented = RadModel(segmented_model, model_dir=segmented_dir)
-    segmented_result = rad_segmented.load_segmented_rt_outputs(
-        diagnostic_plots=True,
-        plots_dir=plots_dir / "segmented_rt",
-    )
+    segmented_result = rad_segmented.load_segmented_rt_outputs()
 
     write_uv_product_comparison(
         baseline_model=baseline_model,
@@ -421,7 +413,6 @@ def main() -> int:
 
     print(f"wrote: {plots_dir / 'compare_radial_profiles.png'}")
     print(f"wrote: {plots_dir / 'uv_products'}")
-    print(f"wrote: {plots_dir / 'segmented_rt'}")
     return 0
 
 

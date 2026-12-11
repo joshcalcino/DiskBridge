@@ -1,10 +1,5 @@
 """Tests for the DiskBridge 3D HEALPix non-LTE external-population pipeline."""
 
-# db-keywords: healpix-columns, nonlte, line-transfer, validation, radmc3d, field, coordinates, ray-tracing
-# db-role: validation
-# db-scope: test
-# db-purpose: Tests for the DiskBridge 3D HEALPix non-LTE external-population pipeline.
-
 from __future__ import annotations
 
 import json
@@ -14,10 +9,13 @@ import numpy as np
 import pytest
 
 from diskbridge._constants import H_PLANCK, K_B
+from diskbridge._units import Quantity
+from diskbridge.chemistry.shielding.healpix_columns import CartesianHealpixRayTracer
+from diskbridge.model.mesh import Axis, Mesh
 from diskbridge.radmc3d.colliders import INSTALLED_LAMDA_DIR
 from diskbridge.radmc3d.line_transfer.escape_healpix import (
     _beta_of_tau,
-    compute_beta_cartesian,
+    compute_escape_probabilities_healpix,
 )
 from diskbridge.radmc3d.line_transfer.external_validation import (
     validate_external_population_run,
@@ -30,9 +28,7 @@ from diskbridge.radmc3d.line_transfer.molecular_rates import (
     stack_collider_tables,
 )
 from diskbridge.radmc3d.line_transfer.se_solver import (
-    build_rate_matrix_and_rhs,
     compute_collisional_rates,
-    compute_line_center_opacity,
     solve_statistical_equilibrium,
 )
 
@@ -124,6 +120,12 @@ def test_cartesian_beta_optically_thin_returns_one():
     x_edges = np.linspace(-1.0, 1.0, nx + 1)
     y_edges = np.linspace(-1.0, 1.0, ny + 1)
     z_edges = np.linspace(-1.0, 1.0, nz + 1)
+    mesh = Mesh.cartesian(
+        x=Axis(edges=Quantity(x_edges, "cm")),
+        y=Axis(edges=Quantity(y_edges, "cm")),
+        z=Axis(edges=Quantity(z_edges, "cm")),
+    )
+    tracer = CartesianHealpixRayTracer(mesh, nside=1)
     nlin = 2
     alpha0 = np.zeros((nlin, nx, ny, nz), dtype=np.float64)  # optically thin
     velocity = np.zeros((nx, ny, nz, 3), dtype=np.float64)
@@ -138,16 +140,15 @@ def test_cartesian_beta_optically_thin_returns_one():
     cy = 0.5 * (y_edges[iy] + y_edges[iy + 1])
     cz = 0.5 * (z_edges[iz] + z_edges[iz + 1])
     cell_centers = np.array([[cx, cy, cz]], dtype=np.float64)
-    beta = compute_beta_cartesian(
-        candidate_idx,
-        cell_centers,
-        dirs,
-        alpha0,
-        velocity,
-        a_line,
-        x_edges,
-        y_edges,
-        z_edges,
+    beta = compute_escape_probabilities_healpix(
+        mesh=mesh,
+        tracer=tracer,
+        candidate_idx=candidate_idx,
+        cell_centers=cell_centers,
+        dirs=dirs,
+        alpha0_stack=alpha0,
+        velocity_xyz=velocity,
+        a_line=a_line,
         max_ray_steps=200,
     )
     np.testing.assert_allclose(beta, 1.0, rtol=1e-12)
@@ -158,6 +159,12 @@ def test_cartesian_beta_thick_uniform_decreases_with_alpha0():
     x_edges = np.linspace(-1.0, 1.0, nx + 1)
     y_edges = np.linspace(-1.0, 1.0, ny + 1)
     z_edges = np.linspace(-1.0, 1.0, nz + 1)
+    mesh = Mesh.cartesian(
+        x=Axis(edges=Quantity(x_edges, "cm")),
+        y=Axis(edges=Quantity(y_edges, "cm")),
+        z=Axis(edges=Quantity(z_edges, "cm")),
+    )
+    tracer = CartesianHealpixRayTracer(mesh, nside=1)
     nlin = 1
     velocity = np.zeros((nx, ny, nz, 3), dtype=np.float64)
     a_line = np.full((nx, ny, nz), 1.0e5, dtype=np.float64)
@@ -172,9 +179,16 @@ def test_cartesian_beta_thick_uniform_decreases_with_alpha0():
     betas = []
     for alpha in [0.0, 0.1, 1.0, 10.0]:
         alpha0 = np.full((nlin, nx, ny, nz), alpha, dtype=np.float64)
-        b = compute_beta_cartesian(
-            candidate_idx, cell_centers, dirs, alpha0, velocity, a_line,
-            x_edges, y_edges, z_edges, max_ray_steps=400,
+        b = compute_escape_probabilities_healpix(
+            mesh=mesh,
+            tracer=tracer,
+            candidate_idx=candidate_idx,
+            cell_centers=cell_centers,
+            dirs=dirs,
+            alpha0_stack=alpha0,
+            velocity_xyz=velocity,
+            a_line=a_line,
+            max_ray_steps=400,
         )
         betas.append(float(b[0, 0]))
     # Strictly decreasing with alpha0.
@@ -222,16 +236,12 @@ def _toy_two_level_molecule(nlev=2, A_ul=1.0e-5, gu=3.0, gl=1.0, dE_K=10.0):
 def test_se_high_collider_density_recovers_lte():
     mol = _toy_two_level_molecule()
     T = np.array([30.0], dtype=np.float64)
-    a_line = np.array([1.0e5], dtype=np.float64)
-    n_sp = np.array([1.0e10], dtype=np.float64)
     n_coll = np.array([[1.0e14]], dtype=np.float64)  # very dense collider
     beta = np.array([[1.0]], dtype=np.float64)  # optically thin
     tgrids, ntemps, tables = stack_collider_tables(mol)
     f = solve_statistical_equilibrium(
         molecule=mol,
         Tgas_cand=T,
-        n_species_cand=n_sp,
-        a_line_cand=a_line,
         collider_dens_cand=n_coll,
         beta=beta,
         tbg_K=2.7255,
@@ -249,16 +259,12 @@ def test_se_negligible_collisions_cmb_only_limit():
     Tbg = 30.0
     mol = _toy_two_level_molecule(A_ul=1.0e-8, dE_K=5.0)
     T = np.array([10.0], dtype=np.float64)
-    a_line = np.array([1.0e5], dtype=np.float64)
-    n_sp = np.array([1.0e-3], dtype=np.float64)
     n_coll = np.array([[1.0e-30]], dtype=np.float64)
     beta = np.array([[1.0]], dtype=np.float64)
     tgrids, ntemps, tables = stack_collider_tables(mol)
     f = solve_statistical_equilibrium(
         molecule=mol,
         Tgas_cand=T,
-        n_species_cand=n_sp,
-        a_line_cand=a_line,
         collider_dens_cand=n_coll,
         beta=beta,
         tbg_K=Tbg,

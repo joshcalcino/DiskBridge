@@ -5,8 +5,6 @@ This module provides:
 
 - **resolve_uv_tau_mode**: decide whether to use dustkappa-based extinction
   or fall back to isotropic averaging (``"sigma_dust"`` sentinel).
-- **compute_tau_uv_from_dust_columns**: compute per-ray UV optical depth
-  from dust mass columns and band-averaged extinction opacities.
 - **prepare_dust_density_fields**: extract per-bin dust density arrays from
   a DiskBridge model for ray integration.
 
@@ -32,16 +30,9 @@ Functions
 ---------
 resolve_uv_tau_mode
     Determine which UV optical depth method to use.
-compute_tau_uv_from_dust_columns
-    Compute tau_uv per ray from dust mass columns and kext_uv.
 prepare_dust_density_fields
     Extract per-bin dust density arrays from a model.
 """
-
-# db-keywords: shielding, healpix-columns, uv-products, radmc3d, chemistry, model, field
-# db-role: canonical
-# db-scope: package
-# db-purpose: Dust UV optical depth computation for HEALPix directional shielding.
 
 from __future__ import annotations
 
@@ -183,48 +174,3 @@ def prepare_dust_density_fields(
         rho_bins.append(np.ascontiguousarray(rho_cgs))
 
     return rho_bins
-
-
-def compute_tau_uv_from_dust_columns(
-    dust_cols: dict[str, np.ndarray],
-    kext_uv: np.ndarray,
-    nbin: int,
-) -> np.ndarray:
-    """Compute per-ray UV optical depth from dust mass columns.
-
-    .. math::
-
-        \\tau_{\\rm UV}(\\text{cell}, \\text{pix})
-        = \\sum_{b=0}^{N_{\\rm bin}-1}
-          \\Sigma_{\\rm dust}^{(b)}(\\text{cell}, \\text{pix})
-          \\;\\kappa^{(b)}_{\\rm ext,UV}
-
-    Parameters
-    ----------
-    dust_cols : dict[str, ndarray]
-        Column integration results keyed by ``"dust_bin_0"``, ``"dust_bin_1"``,
-        etc. Each value has shape ``(n_candidates, npix)`` in units of g/cm^2.
-    kext_uv : ndarray, shape (nbin,)
-        Band-averaged UV extinction opacity per bin in cm^2/g.
-    nbin : int
-        Number of dust bins.
-
-    Returns
-    -------
-    tau_uv : ndarray, shape (n_candidates, npix)
-        UV optical depth per ray.
-    """
-    tau_uv = None
-    for ibin in range(nbin):
-        key = f"dust_bin_{ibin}"
-        sigma_dust = dust_cols[key]  # (n_candidates, npix), g/cm^2
-        contribution = sigma_dust * kext_uv[ibin]
-        if tau_uv is None:
-            tau_uv = contribution.copy()
-        else:
-            tau_uv += contribution
-
-    if tau_uv is None:
-        raise ValueError("No dust bin columns found (nbin=0?)")
-
-    return tau_uv

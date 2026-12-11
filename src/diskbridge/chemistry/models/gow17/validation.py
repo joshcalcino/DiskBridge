@@ -1,10 +1,5 @@
 """GOW17 abundance-budget projection and solver diagnostics."""
 
-# db-keywords: gow17, chemistry, arrays
-# db-role: canonical
-# db-scope: package
-# db-purpose: Validate and project GOW17 network states and summarize solver diagnostics.
-
 from __future__ import annotations
 
 import numpy as np

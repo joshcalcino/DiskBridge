@@ -1,10 +1,5 @@
 """Dependency identities for cached GOW17 chemistry results."""
 
-# db-keywords: gow17, chemistry, hashing, cache, units
-# db-role: canonical
-# db-scope: package
-# db-purpose: Physical dependency context for GOW17 result reuse.
-
 from __future__ import annotations
 
 import hashlib

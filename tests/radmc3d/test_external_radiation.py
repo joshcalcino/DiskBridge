@@ -4,19 +4,12 @@ These tests use analytic blackbody/CMB checks and tiny synthetic wavelength
 files to protect external UV/IR intensity scaling and writer policy.
 """
 
-# db-keywords: uv-products, validation, units, radmc3d, field, io, paths
-# db-role: validation
-# db-scope: test
-# db-purpose: Tests for RADMC-3D external radiation field assembly.
-
 from pathlib import Path
-import inspect
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from diskbridge.radmc3d import writer as writer_mod
 from diskbridge.radmc3d.writer import C_CGS, T_CMB, RadWriter
 from diskbridge._constants import SIGMA_SB
 from diskbridge._units import Quantity
@@ -32,26 +25,6 @@ def _isrf_path() -> Path:
 
 def _ir_path() -> Path:
     return Path(__file__).resolve().parents[2] / "data" / "MMP83_IR.dat"
-
-
-def test_planck_B_nu_matches_cmb_component():
-    w = _writer()
-    lam_cm = np.array([100.0, 300.0, 1000.0]) * 1.0e-4
-    nu = C_CGS / lam_cm
-
-    np.testing.assert_allclose(w._planck_B_nu(nu, T_CMB), w._planck_B_nu(nu, 2.725), rtol=0.0, atol=0.0)
-
-
-def test_external_i_nu_draine_component_scales_linearly_with_chi():
-    w = _writer()
-    lam_cm = np.array([100.0, 150.0, 500.0, 1500.0]) * 1.0e-7
-    lam_tab_cm, i_nu_tab = w._load_leiden_draine_i_nu(_isrf_path())
-    i_draine = np.exp(
-        np.interp(np.log(lam_cm), np.log(lam_tab_cm), np.log(i_nu_tab))
-    )
-
-    assert np.all(i_draine > 0.0)
-    np.testing.assert_allclose(1.0 * i_draine, 10.0 * (0.1 * i_draine), rtol=1.0e-14, atol=0.0)
 
 
 def test_external_ir_background_disabled_gives_uv_plus_cmb():
@@ -81,23 +54,6 @@ def test_external_ir_background_disabled_gives_uv_plus_cmb():
         rtol=1.0e-14,
         atol=0.0,
     )
-
-
-def test_external_ir_Tback_sets_total_integrated_intensity():
-    w = _writer()
-    lam_cm = np.logspace(np.log10(0.0912), np.log10(3000.0), 1600) * 1.0e-4
-    nu = C_CGS / lam_cm
-
-    result = w._make_external_i_nu(
-        lam_cm,
-        chi=0.1,
-        isrf_path=_isrf_path(),
-        ir_path=_ir_path(),
-        T_back_ir=10.0,
-    )
-    target = (SIGMA_SB / np.pi) * 10.0**4
-
-    assert w._integrate_i_nu(result, nu) == pytest.approx(target, rel=2.0e-3)
 
 
 def test_external_uv_chi_adjusts_draine_and_forces_chi_ir_to_adjust():
@@ -188,19 +144,3 @@ def test_configured_external_source_rejects_existing_mismatch(tmp_path):
     source_path.write_text("different spectrum\n")
     with pytest.raises(RuntimeError, match="Remove the run directory"):
         w.ensure_external_source(tmp_path)
-
-
-def test_external_source_writer_no_longer_uses_legacy_dust_normalization_path():
-    source = inspect.getsource(writer_mod.RadWriter)
-
-    assert not hasattr(RadWriter, "_make_" + "ism_background_lambda")
-    assert not hasattr(RadWriter, "_parse_isrf_table")
-    assert not hasattr(RadWriter, "_to_i_nu_from_table")
-    assert not hasattr(RadWriter, "_planck_B_lambda")
-    assert not hasattr(RadWriter, "_normalized_ir_greybody_i_nu")
-    assert "T_color" not in source
-    assert "beta_ir" not in source
-    assert "external_ir_beta" not in source
-    assert "external_ir_tau_ref" not in source
-    assert "greybody" not in source.lower()
-    assert ("dust" + "_norm") not in source

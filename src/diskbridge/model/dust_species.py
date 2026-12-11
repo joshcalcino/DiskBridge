@@ -1,8 +1,3 @@
-# db-keywords: config, units, field, paths, opacity, dust
-# db-role: canonical
-# db-scope: package
-# db-purpose: Package module for config, units, field, paths.
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -39,10 +34,6 @@ def normalize_species_name(species: str | Path | list[str]) -> str:
     if name.endswith(".lnk"):
         name = name[:-4]
     return name
-
-
-def is_known_species(species: str | Path) -> bool:
-    return normalize_species_name(species) in SPECIES_REGISTRY
 
 
 def species_lnk_filename(species: str | Path) -> str:

@@ -1,10 +1,5 @@
 """Stellar source calculations for radiative transfer and chemistry."""
 
-# db-keywords: model, radmc3d, uv-products, units
-# db-role: canonical
-# db-scope: package
-# db-purpose: Shared calculation of accretion hotspot blackbody parameters.
-
 from __future__ import annotations
 
 from math import isfinite, pi, sqrt

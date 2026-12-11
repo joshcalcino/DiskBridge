@@ -6,10 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "diskbridge"
 version = "0.1.0"
 description = "RADMC-3D post-processor for FARGO-3D / Dusty FARGO-ADSG outputs"
-readme = "README"
-requires-python = ">=3.9"
-license = {text = "MIT"}        # or the repo’s actual license
-authors = [{name = ""}]
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
 
 dependencies = [
   "numpy>=1.22",
@@ -17,8 +16,8 @@ dependencies = [
   "astropy>=5.0",
   "pint>=0.21",
   "numba>=0.56",
-   "healpy",
-  "h5py>=3.8"
+  "healpy",
+  "h5py>=3.8",
 ]
 
 [project.optional-dependencies]
@@ -53,5 +52,4 @@ diskbridge = [
   "data/dust/README.md",
   "data/visser/*.dat",
   "data/visser/README.md",
-  "templates/*",
 ]

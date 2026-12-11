@@ -1,10 +1,5 @@
 """Axisymmetric radial prescriptions for dust surface densities."""
 
-# db-keywords: dust, model, arrays, coordinates, units
-# db-role: canonical
-# db-scope: package
-# db-purpose: Conservative radial drift/diffusion and parameterized radial grain-size distributions.
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -1491,7 +1486,9 @@ def apply_radial_dust_transport(
     if not np.isfinite(stellar_mass.magnitude) or stellar_mass.magnitude <= 0.0:
         raise ValueError("stellar_mass must be finite and positive")
     omega = np.sqrt(
-        units("G") * stellar_mass / radial_centres.to("cm") ** 3
+        units("newtonian_constant_of_gravitation")
+        * stellar_mass
+        / radial_centres.to("cm") ** 3
     ).to("1/s")
     keplerian_velocity = (omega * radial_centres.to("cm")).to("cm/s")
     scale_height = (sound_speed / omega).to("cm")

@@ -1,8 +1,3 @@
-# db-keywords: units, model, mesh, field, io, serialization
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for units, model, mesh, field.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -21,36 +16,11 @@ from diskbridge import units
 @dataclass
 class DimensionInfo:
     is_3d: bool
-    nrad: int
-    nsec: int
-    ncol: int  
+    ncol: int
 
 # -----------------
 # helpers
 # -----------------
-
-G_phys = units('G').to("m^3 / (kg s^2)")
-
-au = units('au')
-solar_mass = units('solar_mass')
-
-# Derived code units
-T0 = (au**3 / (G_phys * solar_mass))**0.5
-V0 = au / T0
-rho0 = solar_mass / au**3
-Sigma0 = solar_mass / au**2
-nu0 = au**2 / T0
-Omega0 = 1 / T0
-
-# Define custom units in Pint
-units.define(f"code_length = {au.to('m').magnitude} * meter")
-units.define(f"code_mass = {solar_mass.to('kg').magnitude} * kilogram")
-units.define(f"code_time = {T0.to('s').magnitude} * second")
-units.define(f"code_velocity = {V0.to('m/s').magnitude} * meter / second")
-units.define(f"code_density = {rho0.to('kg/m^3').magnitude} * kg / meter ** 3")
-units.define(f"code_surface_density = {Sigma0.to('kg/m^2').magnitude} * kg / meter ** 2")
-units.define(f"code_viscosity = {nu0.to('m^2/s').magnitude} * meter ** 2 / second")
-units.define(f"code_omega = {Omega0.to('1/s').magnitude} / second")
 
 
 def _get_units(file_units: str):
@@ -247,7 +217,7 @@ def _detect_dimensionality(
         else:
             is_3d = False
     
-    return DimensionInfo(is_3d=is_3d, nrad=0, nsec=0, ncol=nz if is_3d else 1)
+    return DimensionInfo(is_3d=is_3d, ncol=nz if is_3d else 1)
 
 
 def _canonicalize_phi_edges(pedge: Quantity) -> tuple[Quantity, np.ndarray]:
@@ -585,8 +555,8 @@ def _derive_temperature(
 
     if temp_data is not None and "MU" in variables:
         if norm_units == "code":
-            code_mass_kg = (1.0 * solar_mass).to('kg').magnitude
-            code_length_m = (1.0 * au).to('m').magnitude
+            code_mass_kg = units("solar_mass").to("kg").magnitude
+            code_length_m = units("au").to("m").magnitude
             mu = float(variables["MU"])
             cutemp = mu * 8.0841643e-15 * code_mass_kg / code_length_m
         elif norm_units == "cgs":

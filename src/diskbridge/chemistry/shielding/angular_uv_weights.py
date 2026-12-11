@@ -53,15 +53,7 @@ compute_uv_direction_weights_healpix
     Build per-direction UV weights for HEALPix shielding averaging.
 """
 
-# db-keywords: shielding, co-shielding, healpix-columns, uv-products, disk-mask, config, radmc3d, chemistry, mesh, ray-tracing
-# db-role: canonical
-# db-scope: package
-# db-purpose: Directional UV weighting for HEALPix-based shielding averages.
-
 from __future__ import annotations
-
-from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import healpy as hp
@@ -168,46 +160,6 @@ def _build_uv_extinction_field(
     if alpha_uv is None:
         raise ValueError("dust_rho_bins is required (list of per-bin density arrays)")
     return alpha_uv
-
-
-def _integrate_extinction_rays(
-    tracer,
-    cell_centers: np.ndarray,
-    directions: np.ndarray,
-    alpha_uv_stack: np.ndarray,
-    progress_chunks: int | None,
-) -> np.ndarray:
-    """Integrate one extinction field, optionally preserving progress chunks."""
-    n_cells = int(cell_centers.shape[0])
-    if progress_chunks is None or int(progress_chunks) <= 1:
-        return integrate_rays_multi(
-            tracer,
-            cell_centers,
-            directions,
-            alpha_uv_stack,
-        )[:, :, 0]
-
-    n_chunks = max(1, int(progress_chunks))
-    chunk_size = (n_cells + n_chunks - 1) // n_chunks
-    tau_ext_rays = np.empty((n_cells, directions.shape[0]), dtype=np.float64)
-    for i in range(n_chunks):
-        start = i * chunk_size
-        end = min((i + 1) * chunk_size, n_cells)
-        if start >= end:
-            break
-        logger.info(
-            "UV extinction ray subchunk %d/%d (%d cells)",
-            i + 1,
-            n_chunks,
-            end - start,
-        )
-        tau_ext_rays[start:end] = integrate_rays_multi(
-            tracer,
-            cell_centers[start:end],
-            directions,
-            alpha_uv_stack,
-        )[:, :, 0]
-    return tau_ext_rays
 
 
 @njit(cache=True, parallel=True)
@@ -461,12 +413,10 @@ def compute_uv_direction_weights_healpix(
     star_uv_reference_energy_density: float = U_DRAINE,
     star_uv_weighting: str = "energy",
     star_inner_radius_cm: float = 0.0,
-    progress_chunks: int | None = None,
     chunk_size: int | None = None,
     memory_budget_gib: float | None = None,
     keep_debug_arrays: bool | None = None,
     keep_closure_diagnostics: bool | None = None,
-    cache_dir: Path | str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Compute per-direction UV weights for HEALPix shielding averages.
 
@@ -506,8 +456,6 @@ def compute_uv_direction_weights_healpix(
     star_inner_radius_cm : float, optional
         Stellar/source radius where direct-star attenuation rays stop. Use 0
         to stop at the coordinate origin.
-    progress_chunks : int or None, optional
-        If set, split ray integration into chunks with logging.
     chunk_size : int or None, optional
         Number of candidate cells to process per UV-weight chunk. If omitted,
         a chunk size is derived from ``memory_budget_gib``.
@@ -521,8 +469,6 @@ def compute_uv_direction_weights_healpix(
         Keep scalar per-cell UV closure diagnostics in the returned debug dict.
         This is much smaller than ``keep_debug_arrays`` and is disabled by
         default.
-    cache_dir : Path or str or None, optional
-        Directory for caching HEALPix geometry and column results.
 
     Returns
     -------
@@ -571,7 +517,6 @@ def compute_uv_direction_weights_healpix(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
-        cache_dir=cache_dir,
     )
 
     n_candidates = int(candidate_idx.shape[0])
@@ -688,13 +633,12 @@ def compute_uv_direction_weights_healpix(
                 n_chunk,
             )
 
-        attenuation_rays = _integrate_extinction_rays(
+        attenuation_rays = integrate_rays_multi(
             tracer,
             cell_centers_chunk,
             dirs,
             alpha_uv_stack,
-            progress_chunks,
-        )
+        )[:, :, 0]
         tau_ext_debug = attenuation_rays.copy() if keep_debug_arrays else None
 
         chi_ext_dir = _attenuation_and_external_mean_inplace_parallel(

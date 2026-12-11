@@ -1,8 +1,3 @@
-# db-keywords: shielding, chemistry, arrays
-# db-role: canonical
-# db-scope: package
-# db-purpose: Shared float64 coercion/validation for shielding array inputs.
-
 from __future__ import annotations
 
 import numpy as np

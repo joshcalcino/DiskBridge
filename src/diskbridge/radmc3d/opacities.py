@@ -1,10 +1,5 @@
 """Generate native RADMC-3D opacity files with the standalone optool executable."""
 
-# db-keywords: dust, opacity, radmc3d, units, io, serialization
-# db-role: canonical
-# db-scope: package
-# db-purpose: File-native optool execution for existing dust bins and wavelengths.
-
 from __future__ import annotations
 
 from dataclasses import replace

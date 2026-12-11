@@ -1,14 +1,9 @@
-# db-keywords: config, units, model, io, serialization, arrays
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for config, units, model, io.
-
 from __future__ import annotations
 
 import sys
 from types import ModuleType
 
-from ._units import units, Quantity, add_units, array_units, array_quantities, generate_array_code_units
+from ._units import units, Quantity, add_units
 from ._logging import logger_init as _logger_init
 from .model import DustOpacity, Model
 from .model import downsample_model, load_model, puff_up_model
@@ -71,9 +66,6 @@ __all__ = [
     "Quantity",
     "DustOpacity",
     "add_units",
-    "array_units",
-    "array_quantities",
-    "generate_array_code_units",
     "read_params",
     "canonicalize_line_params",
     "params",
@@ -82,4 +74,4 @@ __all__ = [
     "load_model",
     "puff_up_model",
     "jsonable",
-    ]
+]

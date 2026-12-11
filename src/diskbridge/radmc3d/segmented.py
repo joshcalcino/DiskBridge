@@ -1,8 +1,3 @@
-# db-keywords: shielding, uv-products, config, units, radmc3d, model, field, coordinates
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for shielding, uv-products, config, units.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -27,7 +22,6 @@ from diskbridge.utils import sha256_file
 
 from diskbridge.model.profiles import (
     compute_cell_volumes,
-    compute_volume_weighted_mean_radial_profile,
     find_noise_aware_split,
     paired_radial_uncertainty_metrics,
     weighted_quantile,
@@ -233,17 +227,6 @@ class SegmentedRadRunner:
     def __init__(self, base_model: Model, base_model_dir: Path):
         self.base_model = base_model
         self.base_model_dir = Path(base_model_dir)
-
-    def _uv_products_enabled(self) -> bool:
-        """Return whether segmented UV products are enabled in configuration.
-
-        Returns
-        -------
-        bool
-            ``True`` when ``[radmc3d.uv_products].enabled`` is enabled.
-        """
-        cfg = get_config()
-        return validate_uv_chemistry_config(cfg, segmented=True).products_enabled
 
     def _parse_segment_dir(self, segment_dir: Path) -> tuple[int, float | None]:
         """Parse a segmented-run directory name.
@@ -556,182 +539,8 @@ class SegmentedRadRunner:
             return False, str(exc)
         return True, "completed terminal segmented RT products are compatible"
 
-    def _segment_uv_band_for_diagnostics(self) -> tuple[Quantity, Quantity]:
-        """Return the broad UV-product band used by final segment diagnostics."""
-        cfg = get_config()
-        uv_cfg = cfg.get("radmc3d", {}).get("uv_products", {})
-        active_specs = uv_product_specs_from_config(uv_cfg)
-        broad_spec = next(spec for spec in active_specs if spec.field_name == "chi_broad")
-        return (
-            Quantity(float(broad_spec.band.lam_min_nm), "nm"),
-            Quantity(float(broad_spec.band.lam_max_nm), "nm"),
-        )
-
-    def _load_segment_rad_for_diagnostics(
-        self,
-        segment_entry: dict[str, Any],
-        *,
-        disc_uv_min: Quantity,
-        disc_uv_max: Quantity,
-    ) -> tuple["RadModel", dict[str, Any]]:
-        """Load one saved segment into an isolated ``RadModel`` for plotting.
-
-        Parameters
-        ----------
-        segment_entry : dict
-            Segment metadata emitted by the segmented RT runner.
-        disc_uv_min, disc_uv_max : Quantity
-            UV band used for final/product segment diagnostics.
-
-        Returns
-        -------
-        tuple
-            Segment ``RadModel`` and JSON-ready metadata.
-        """
-        from diskbridge.radmc3d.model import RadModel
-
-        segment_dir = self._resolve_segment_work_dir(segment_entry)
-        parsed_level, parsed_rmax_au = self._parse_segment_dir(segment_dir)
-        level = int(segment_entry.get("level", parsed_level))
-        is_final = bool(segment_entry.get("is_final", False))
-        rmax_au = segment_entry.get("r_max_au", parsed_rmax_au)
-        if rmax_au is None:
-            rmax_au = parsed_rmax_au
-
-        if level == 0 and parsed_rmax_au is None:
-            seg_model = self.base_model.clip_mesh()
-        else:
-            if rmax_au is None:
-                raise ValueError(f"Segment {segment_dir} is missing an outer radius")
-            segment = SegmentDefinition(
-                name=f"segment_{level:02d}",
-                bounds={"r": (None, float(rmax_au) * units("au"))},
-                work_dir=segment_dir,
-            )
-            seg_model, _ = self._build_segment_model_and_indexer(segment)
-
-        rad = RadModel(seg_model, model_dir=segment_dir)
-        temp_path = segment_dir / "radmc3d_outputs" / "temperature" / "dust_temperature.bdat"
-        mean_path = segment_dir / "radmc3d_outputs" / "mcmono" / "mean_intensity.bout"
-        if not temp_path.exists():
-            raise FileNotFoundError(f"Missing saved segment dust temperature: {temp_path}")
-        if not mean_path.exists():
-            raise FileNotFoundError(f"Missing saved segment mean intensity: {mean_path}")
-
-        rad.read_dust_temperature(fname=temp_path)
-        rad._postprocess_chi(
-            mean_path,
-            disc_uv_min if is_final else rad.params.uv_min,
-            disc_uv_max if is_final else rad.params.uv_max,
-        )
-        rad.model.validate_canonical_axis_orders(include_dust=False)
-
-        mesh = rad.model.mesh
-        r_min_au: float | None = None
-        r_max_au_actual: float | None = None
-        if mesh is not None and "r" in mesh.axes:
-            r_edges_au = mesh.edges("r").to("au").magnitude
-            r_min_au = float(np.min(r_edges_au))
-            r_max_au_actual = float(np.max(r_edges_au))
-
-        metadata = {
-            "segment_name": segment_dir.name,
-            "work_dir": str(segment_dir),
-            "level": int(level),
-            "is_final": bool(is_final),
-            "r_min_au": r_min_au,
-            "r_max_au": r_max_au_actual,
-            "mesh_shape": list(mesh.shape) if mesh is not None else None,
-            "nphot_thermal": segment_entry.get(
-                "nphot_thermal",
-                self._read_segment_cache_int(segment_dir, "temperature", "nphot"),
-            ),
-            "nphot_mono": segment_entry.get(
-                "nphot_mono",
-                self._read_segment_cache_int(segment_dir, "mcmono", "nphot"),
-            ),
-            "has_temperature": True,
-            "has_mcmono": True,
-            "temperature_file": str(temp_path),
-            "mean_intensity_file": str(mean_path),
-            "scout_metrics_file": str(
-                segment_dir / "radmc3d_outputs" / "mcmono" / "uv_scout_metrics.npz"
-            ),
-            "scout": segment_entry.get("scout"),
-            "split": segment_entry.get("split"),
-            "join": segment_entry.get("join"),
-            "stellar_fraction_threshold": segment_entry.get("stellar_fraction_threshold"),
-        }
-        return rad, metadata
-
-    def _make_segmented_rt_diagnostics(
-        self,
-        base_rad: "RadModel",
-        segmented_result: dict[str, Any],
-        plot_output_dir: Path,
-    ) -> list[Path]:
-        """Write merged and per-segment segmented RT diagnostics."""
-        from diskbridge.visualization.diagnostics import (
-            make_segmented_rt_diagnostic_plots,
-            make_segmented_rt_segment_diagnostic_plots,
-        )
-
-        plot_output_dir = Path(plot_output_dir)
-        made = list(make_segmented_rt_diagnostic_plots(base_rad, segmented_result, plot_output_dir))
-        disc_uv_min, disc_uv_max = self._segment_uv_band_for_diagnostics()
-
-        segment_summaries: list[dict[str, Any]] = []
-        for segment_entry in list(segmented_result.get("segments", [])):
-            try:
-                segment_dir = self._resolve_segment_work_dir(segment_entry)
-                segment_rad, metadata = self._load_segment_rad_for_diagnostics(
-                    segment_entry,
-                    disc_uv_min=disc_uv_min,
-                    disc_uv_max=disc_uv_max,
-                )
-                segment_plot_dir = plot_output_dir / "segments" / segment_dir.name
-                summary = make_segmented_rt_segment_diagnostic_plots(
-                    segment_rad,
-                    metadata,
-                    segment_plot_dir,
-                )
-                segment_summaries.append(summary)
-                made.extend(Path(path) for path in summary.get("plots", []))
-            except Exception as exc:
-                segment_name = str(segment_entry.get("work_dir", "unknown"))
-                logger.warning("Failed to make segmented RT segment diagnostics for %s: %s", segment_name, exc)
-                segment_summaries.append(
-                    {
-                        "segment": jsonable(segment_entry),
-                        "plots": [],
-                        "error": str(exc),
-                    }
-                )
-
-        manifest = {
-            "plots_dir": str(plot_output_dir / "segments"),
-            "segments": segment_summaries,
-        }
-        (plot_output_dir / "segments_summary.json").write_text(
-            json.dumps(jsonable(manifest), indent=2, sort_keys=True) + "\n"
-        )
-        return made
-
-    def load_segmented_rt_outputs(
-        self,
-        *,
-        diagnostic_plots: bool = False,
-        plots_dir: Optional[str | Path] = None,
-    ) -> Dict[str, Any]:
+    def load_segmented_rt_outputs(self) -> Dict[str, Any]:
         """Load existing segmented RT outputs without running RADMC-3D.
-
-        Parameters
-        ----------
-        diagnostic_plots : bool, optional
-            Whether to write diagnostic plots after merged fields are built.
-        plots_dir : str or pathlib.Path, optional
-            Diagnostic plot directory. Defaults to
-            ``base_model_dir / "plots" / "segmented_rt"``.
 
         Returns
         -------
@@ -938,14 +747,6 @@ class SegmentedRadRunner:
             "uv_product_measured_mask": uv_product_measured_mask,
             "segment_id": segment_id,
         }
-        if diagnostic_plots:
-            plot_output_dir = (
-                Path(plots_dir)
-                if plots_dir is not None
-                else self.base_model_dir / "plots" / "segmented_rt"
-            )
-            made = self._make_segmented_rt_diagnostics(base_rad, out, plot_output_dir)
-            out["diagnostic_plots"] = [str(path) for path in made]
         return out
 
     def _build_segment_model_and_indexer(
@@ -1945,8 +1746,6 @@ class SegmentedRadRunner:
         segmented_final_nphot_multiplier: Optional[float] = None,
         segmented_full_nphot_retry: Optional[bool] = None,
         force: bool = False,
-        diagnostic_plots: bool = False,
-        plots_dir: Optional[str | Path] = None,
     ) -> Dict[str, Any]:
         """Run noise-aware segmented UV radiative transfer.
 
@@ -1978,10 +1777,6 @@ class SegmentedRadRunner:
             split selection is retried.
         force : bool, optional
             Skip completed-product reuse and recompute RADMC-3D outputs.
-        diagnostic_plots : bool, optional
-            Write merged and per-segment diagnostics.
-        plots_dir : str or pathlib.Path, optional
-            Diagnostic output directory.
 
         Returns
         -------
@@ -2123,10 +1918,7 @@ class SegmentedRadRunner:
                     reason,
                 )
                 try:
-                    return self.load_segmented_rt_outputs(
-                        diagnostic_plots=diagnostic_plots,
-                        plots_dir=plots_dir,
-                    )
+                    return self.load_segmented_rt_outputs()
                 except (FileNotFoundError, OSError, ValueError) as exc:
                     logger.warning(
                         "Completed segmented RT products failed while loading (%s); "
@@ -2565,12 +2357,4 @@ class SegmentedRadRunner:
             + "\n"
         )
         summary_tmp.replace(summary_path)
-        if diagnostic_plots:
-            plot_output_dir = (
-                Path(plots_dir)
-                if plots_dir is not None
-                else self.base_model_dir / "plots" / "segmented_rt"
-            )
-            made = self._make_segmented_rt_diagnostics(base_rad, result, plot_output_dir)
-            result["diagnostic_plots"] = [str(path) for path in made]
         return result

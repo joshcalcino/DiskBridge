@@ -1,8 +1,3 @@
-# db-keywords: shielding, uv-products, photodesorption, gow17, gas-temperature, config, units, chemistry, model, mesh
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for shielding, uv-products, photodesorption, gow17.
-
 from __future__ import annotations
 
 import numpy as np
@@ -15,13 +10,8 @@ from diskbridge._units import Quantity
 
 from diskbridge.chemistry.models.gow17.model import (
     N_Y,
-    N_PH,
-    IPH_C,
-    IPH_CO,
-    IPH_H2,
     XC_STD,
     XO_STD,
-    XHE,
     I_HEP,
     I_OHX,
     I_CHX,
@@ -33,9 +23,6 @@ from diskbridge.chemistry.models.gow17.model import (
     I_HP,
     I_H3P,
     I_H2P,
-    I_SP,
-    I_SIP,
-    I_OP,
     I_E,
     _cv_cold,
     _electron_abundance,
@@ -66,7 +53,6 @@ from diskbridge.chemistry.models.gow17.model import (
 from diskbridge.chemistry.models.gow17.validation import project_gow17_state_to_budgets
 from diskbridge.model.microturbulence import ensure_microturbulence_field
 
-KB_CGS = 1.380649e-16
 YR_TO_S = 365.25 * 24.0 * 3600.0
 
 
@@ -675,9 +661,6 @@ class Gow17TimeStepper:
             k = np.arange(1, N + 1, dtype=np.float64)
             t_targets = self.astrochem_t_end_s * (r**k - 1.0) / (r**N - 1.0)
             t_targets[-1] = self.astrochem_t_end_s
-        dt = np.empty(N, dtype=np.float64)
-        dt[0] = t_targets[0]
-        dt[1:] = np.diff(t_targets)
 
         t_schedule = np.empty(max_iter, dtype=np.float64)
         if max_iter == N:

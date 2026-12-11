@@ -1,8 +1,3 @@
-# db-keywords: shielding, healpix-columns, uv-products, photodesorption, gow17, config, units, radmc3d, chemistry, model, mesh, external-pdr
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for shielding, healpix-columns, uv-products, photodesorption.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -910,29 +905,6 @@ def _actual_solver_uv_fields(
         "G_Si_ion_actual": Gph_arr[:, IPH_SI].reshape(shape),
         "F_CO_pdes_photon": F_arr.reshape(shape),
     }
-
-
-def _flatten_band_field(
-    arr: np.ndarray,
-    *,
-    shape: tuple,
-    ncells: int,
-    name: str = "band field",
-) -> np.ndarray:
-    """Flatten a scalar or band-resolved grid field to ``(nbands, ncells)``."""
-    arr = np.asarray(arr, dtype=np.float64)
-    if arr.shape == shape:
-        return np.ascontiguousarray(arr.reshape(1, ncells), dtype=np.float64)
-    if arr.ndim == len(shape) + 1 and arr.shape[1:] == shape:
-        return np.ascontiguousarray(arr.reshape(arr.shape[0], ncells), dtype=np.float64)
-    if arr.ndim == 2 and arr.shape[-1] == ncells:
-        return np.ascontiguousarray(arr, dtype=np.float64)
-    if arr.ndim == 2 and arr.shape[0] == ncells:
-        return np.ascontiguousarray(arr.T, dtype=np.float64)
-    raise ValueError(
-        f"{name} must have shape "
-        f"shape, (nbands, *shape), (nbands, ncells), or (ncells, nbands); got {arr.shape}"
-    )
 
 
 def _resolve_co_dust_scalings(
@@ -1986,8 +1958,6 @@ def _compute_shielding_and_gph(
     )
 
 
-# db-keywords: gow17, gas-temperature, dust-gas-coupling, photodesorption
-# db-role: entrypoint
 def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     cfg = resolve_model_config(("chemistry", "gow17"), overrides=config)
     co_cooling_method = str(
@@ -2241,7 +2211,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
             rad.model.mesh,
             nside=int(nside),
             candidate_mask=candidate_mask_arr,
-            cache_dir=None,
         )
         if candidate_idx.size > 0:
             candidate_flat_idx = np.ravel_multi_index(candidate_idx.T, dims=shape)
@@ -3911,8 +3880,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     )
     T_status[bad_T] = -1
 
-    rad.gow17_convergence = gow17_diag
-
     actual_uv = _actual_solver_uv_fields(
         Gph=Gph,
         F_CO_pdes_photon=GISRF,
@@ -3962,7 +3929,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
         "G_H2_diss": Quantity(G_H2_diss_arr, "dimensionless"),
         "G_C_ion": Quantity(G_C_ion_arr, "dimensionless"),
         "G_CO_pdes": Quantity(G_CO_pdes_arr, "dimensionless"),
-        "F_CO_pdes_photon": Quantity(F_CO_pdes_photon_arr, "1/(cm^2 s)"),
         "theta_co": Quantity(theta_co_flat.reshape(shape), "dimensionless"),
         "theta_h2": Quantity(theta_h2_flat.reshape(shape), "dimensionless"),
         "theta_c": Quantity(theta_c_flat.reshape(shape), "dimensionless"),

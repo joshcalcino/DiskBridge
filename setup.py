@@ -5,29 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pybind11
-from setuptools import Extension, find_packages, setup
-
-
-def _read_pyproject() -> dict:
-    root = Path(__file__).resolve().parent
-    pyproject_path = root / "pyproject.toml"
-    if not pyproject_path.exists():
-        raise FileNotFoundError(str(pyproject_path))
-
-    import tomllib
-
-    return tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-
-
-def _project_metadata(pyproject: dict) -> dict:
-    project = pyproject.get("project", {})
-    return {
-        "name": project.get("name", "diskbridge"),
-        "version": project.get("version", "0.0.0"),
-        "description": project.get("description", ""),
-        "python_requires": project.get("requires-python", ">=3.9"),
-        "install_requires": project.get("dependencies", []),
-    }
+from setuptools import Extension, setup
 
 
 def _gow17_extension() -> Extension:
@@ -88,30 +66,7 @@ def _gow17_extension() -> Extension:
 
 
 def main() -> None:
-    pyproject = _read_pyproject()
-    meta = _project_metadata(pyproject)
-
     setup(
-        name=meta["name"],
-        version=meta["version"],
-        description=meta["description"],
-        python_requires=meta["python_requires"],
-        install_requires=meta["install_requires"],
-        package_dir={"": "src"},
-        packages=find_packages("src"),
-        package_data={
-            "diskbridge": [
-                "config.toml",
-                "params.txt",
-                "data/*",
-                "data/moldata/*.dat",
-                "data/dust/*.lnk",
-                "data/dust/README.md",
-                "data/visser/*.dat",
-                "data/visser/README.md",
-                "templates/*",
-            ]
-        },
         ext_modules=[_gow17_extension()],
         zip_safe=False,
     )

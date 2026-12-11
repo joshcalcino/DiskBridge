@@ -1,26 +1,18 @@
-# db-keywords: disk-mask, line-transfer, units, model, mesh, field
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for disk-mask, line-transfer, units, model.
-
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Dict, Optional, TYPE_CHECKING, Tuple, Union
+from typing import Optional, TYPE_CHECKING, Tuple, Union
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter, gaussian_filter1d
 
 from diskbridge._units import Quantity, units
-from diskbridge._logging import logger
 from diskbridge.model.field import Field
 from diskbridge.model.coords import (
     spherical_grids,
-    cylindrical_from_spherical,
     cartesian_from_spherical,
 )
-from diskbridge.model.disk import scale_height
 from .core import SubModel
 
 if TYPE_CHECKING:
@@ -685,8 +677,6 @@ def _build_disk_weight(
     return np.minimum(w_local, gate_connected)
 
 
-# db-keywords: disk-mask
-# db-role: canonical
 def set_mask_from_joos_disk(
     model: "Model",
     *,
@@ -818,81 +808,3 @@ def set_mask_from_joos_disk(
     )
     model.gas_register("disk_mask", disk_region.mask)
     return disk_region
-
-
-def set_mask_from_geometry(
-    model: "Model",
-    r_min: Optional[Quantity] = None,
-    r_max: Optional[Quantity] = None,
-    theta_min: Optional[Quantity] = None,
-    theta_max: Optional[Quantity] = None,
-    honrmax: Optional[float] = None,
-    is_a_disk: bool = False,
-) -> "SubModel":
-    from .core import SubModel
-    
-    mesh = model.mesh
-    if mesh is None:
-        raise ValueError("Model has no mesh")
-        
-    if mesh.coord_system != 'spherical':
-        raise ValueError(
-            f"set_mask_from_geometry only supports spherical coordinates, "
-            f"got {mesh.coord_system}"
-        )
-    
-    if is_a_disk and model.disk is not None:
-        target_region = model.disk
-    else:
-        target_region = SubModel(model)
-    
-    r = mesh.centers('r')
-    theta = mesh.centers('theta')
-    phi = mesh.centers('phi')
-    
-    r_grid, theta_grid, phi_grid = spherical_grids(r, theta, phi)
-    
-    mask = np.ones_like(r_grid, dtype=bool)
-    
-    if r_min is not None:
-        mask &= (r_grid >= r_min)
-    if r_max is not None:
-        mask &= (r_grid <= r_max)
-    
-    if honrmax is not None and model.disk is not None:
-        R_cyl, z_cyl = cylindrical_from_spherical(r_grid, theta_grid)
-        
-        h0 = model.disk.parameters["aspectratio"]
-        fl = model.disk.parameters["flaringindex"]
-        r0 = model.disk.parameters["r0"]
-        
-        H = scale_height(R_cyl, h0, r0, fl)
-        
-        z_max = honrmax * H
-        mask &= (np.abs(z_cyl) <= z_max)
-    
-    if theta_min is not None:
-        mask &= (theta_grid >= theta_min)
-    if theta_max is not None:
-        mask &= (theta_grid <= theta_max)
-    
-    axis_order = mesh.axis_names()
-    
-    mask_quantity = Quantity(mask, 'dimensionless')
-    mask_field = Field(
-        data=mask_quantity,
-        quantity='mask',
-        axis_order=axis_order,
-    )
-    
-    target_region.mask = mask_field
-    
-    if is_a_disk:
-        target_region.is_disk_region = True
-    
-    logger.info(
-        f"{target_region.__class__.__name__} mask set: {np.sum(mask)} / {mask.size} cells "
-        f"({100*np.sum(mask)/mask.size:.1f}%)"
-    )
-    
-    return target_region

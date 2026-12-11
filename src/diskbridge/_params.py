@@ -1,8 +1,3 @@
-# db-keywords: uv-products, photodesorption, line-transfer, config, units, radmc3d, field, io, serialization
-# db-role: entrypoint
-# db-scope: package
-# db-purpose: Package module for uv-products, photodesorption, line-transfer, config.
-
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
@@ -11,7 +6,7 @@ from typing import Union, List, Optional, Dict, get_origin, get_args, get_type_h
 import re
 import sys
 
-from ._units import Quantity, units
+from ._units import Quantity
 
 
 # Default params file shipped with the package
@@ -70,18 +65,15 @@ class Params:
     abundance: Union[float, List[float]]
     width: Union[Quantity, List[Quantity]]
     nline: Union[int, List[int]]
-    turbvel: Union[Quantity, List[Quantity]]
     microturbulence: Optional[Union[Quantity, List[Quantity]]]
     line_mode: Union[int, List[int]]
     line_colliders: Union[str, List[str]]
-    line_h2_opr: float
     photodissociation: Union[bool, List[bool]]
     freezeout: Union[bool, List[bool]]
     photodesorption: Union[bool, List[bool]]
     uv_min: Quantity
     uv_max: Quantity
     uv_n_wavelengths: int
-    co_E_bind_co: Quantity
 
     external_uv: bool
     external_uv_chi: float
@@ -171,11 +163,9 @@ PARAM_UNITS = {
     'amax': 'micron',
     'grain_density': 'g/cm^3',
     'width': 'km/s',
-    'turbvel': 'm/s',
     'microturbulence': 'km/s',
     'uv_min': 'nm',
     'uv_max': 'nm',
-    'co_E_bind_co': 'K',
     'external_ir_Tback': 'K',
     'rstar': 'solar_radius',
     'teff': 'K',
@@ -457,7 +447,6 @@ def canonicalize_line_params(params_obj: Params) -> dict:
         "abundance",
         "width",
         "nline",
-        "turbvel",
         "line_mode",
         "line_colliders",
         "photodissociation",

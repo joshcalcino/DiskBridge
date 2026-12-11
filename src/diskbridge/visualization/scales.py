@@ -1,9 +1,4 @@
-"""Scale and color-limit helpers for scientific plots."""
-
-# db-keywords: visualization, plotting, scales, diagnostics
-# db-role: helper
-# db-scope: package
-# db-purpose: Shared plotting scale helpers for scientific diagnostics.
+"""Scale, color-limit, and colorbar-tick helpers for scientific plots."""
 
 from __future__ import annotations
 
@@ -33,12 +28,20 @@ def log10_display_values(
     -------
     ndarray
         ``log10(max(values, floor))`` for finite numeric values.
-    """
 
+    Raises
+    ------
+    ValueError
+        If ``floor`` is not finite and strictly positive.
+    """
     floor = float(floor)
     if not np.isfinite(floor) or floor <= 0.0:
         raise ValueError("floor must be finite and > 0")
-    return np.log10(np.maximum(np.asarray(values, dtype=float), floor))
+    arr = np.asarray(values, dtype=float)
+    out = np.full_like(arr, np.nan, dtype=float)
+    finite = np.isfinite(arr)
+    out[finite] = np.log10(np.maximum(arr[finite], floor))
+    return out
 
 
 def log10_display_limits(
@@ -69,8 +72,12 @@ def log10_display_limits(
     -------
     tuple of float
         ``(vmin, vmax)`` in log10 units.
-    """
 
+    Raises
+    ------
+    ValueError
+        If ``floor``, ``max_decades``, or percentile bounds are invalid.
+    """
     floor = float(floor)
     max_decades = float(max_decades)
     if not np.isfinite(floor) or floor <= 0.0:
@@ -113,3 +120,86 @@ def log10_display_limits(
         vmax = vmin + 1.0
 
     return float(vmin), float(vmax)
+
+
+def format_colorbar_tick(value: float) -> str:
+    """Format a colorbar tick value concisely for linear or scientific ranges.
+
+    Parameters
+    ----------
+    value : float
+        Numeric tick value.
+
+    Returns
+    -------
+    str
+        Formatted tick label.
+    """
+    value = float(value)
+    if value == 0.0:
+        return "0"
+    abs_value = abs(value)
+    if 1.0e-2 <= abs_value < 1.0e4:
+        return f"{value:g}"
+    return f"{value:.0e}"
+
+
+def log_colorbar_ticks(
+    vmin: float,
+    vmax: float,
+    *,
+    max_ticks: int = 7,
+) -> tuple[list[float], list[str]]:
+    """Return decade tick positions and labels for a positive logarithmic range.
+
+    Parameters
+    ----------
+    vmin, vmax : float
+        Positive lower and upper bounds in linear units.
+    max_ticks : int, optional
+        Maximum number of decade ticks to return.
+
+    Returns
+    -------
+    ticks : list of float
+        Decade tick locations inside ``[vmin, vmax]``.
+    labels : list of str
+        Formatted tick labels matching ``ticks``.
+    """
+    vmin = float(vmin)
+    vmax = float(vmax)
+    if (
+        not np.isfinite(vmin)
+        or not np.isfinite(vmax)
+        or vmin <= 0.0
+        or vmax <= vmin
+        or max_ticks < 1
+    ):
+        return [], []
+    emin = int(np.ceil(np.log10(vmin)))
+    emax = int(np.floor(np.log10(vmax)))
+    ticks = [10.0**exp for exp in range(emin, emax + 1)]
+    if len(ticks) > max_ticks:
+        step = int(np.ceil(len(ticks) / max_ticks))
+        ticks = ticks[::step]
+    return ticks, [format_colorbar_tick(tick) for tick in ticks]
+
+
+def apply_log_colorbar_ticks(cbar, norm, *, max_ticks: int = 7) -> None:
+    """Apply clean decade ticks to a colorbar using a logarithmic ``Normalize``.
+
+    Parameters
+    ----------
+    cbar : matplotlib.colorbar.Colorbar
+        Target colorbar instance.
+    norm : matplotlib.colors.Normalize or None
+        Colorbar normalization carrying positive ``vmin`` and ``vmax``.
+    max_ticks : int, optional
+        Maximum number of decade ticks.
+    """
+    if norm is None or norm.vmin is None or norm.vmax is None:
+        return
+    ticks, labels = log_colorbar_ticks(norm.vmin, norm.vmax, max_ticks=max_ticks)
+    if ticks:
+        cbar.set_ticks(ticks)
+        cbar.set_ticklabels(labels)

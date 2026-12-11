@@ -1,8 +1,3 @@
-# db-keywords: shielding, healpix-columns, chemistry, mesh, field, coordinates
-# db-role: helper
-# db-scope: package
-# db-purpose: Package module for shielding, healpix-columns, chemistry, mesh.
-
 from __future__ import annotations
 
 from typing import Tuple
@@ -17,13 +12,11 @@ from numba import (
 )
 
 
+from diskbridge.chemistry.shielding._array_utils import _as_f64
+
+
 _SPHERICAL_TBB_PACKETS_PER_WORKER = 128
 SHIELDING_RAY_GEOMETRY = "outer_sphere_vacuum_reentry"
-
-
-def _as_f64(name: str, x) -> np.ndarray:
-    a = np.asarray(x, dtype=np.float64)
-    return a
 
 
 def _spherical_parallel_chunksize(
@@ -819,53 +812,6 @@ def _tracer_edges_float64(tracer, kind: str) -> Tuple[np.ndarray, np.ndarray, np
         np.asarray(tracer.theta_edges, dtype=np.float64),
         np.asarray(tracer.phi_edges, dtype=np.float64),
     )
-
-
-def integrate_rays(
-    tracer,
-    cell_centers: np.ndarray,
-    directions: np.ndarray,
-    n_field: np.ndarray,
-    max_steps: int = 10000,
-) -> np.ndarray:
-    """
-    Unified ray integration dispatcher.
-    
-    Automatically selects the optimal Numba implementation based on the tracer
-    type (Cartesian vs Spherical) and uses fast O(1) arithmetic indexing where
-    available.
-    
-    Parameters
-    ----------
-    tracer : CartesianHealpixRayTracer or SphericalHealpixRayTracer
-        Ray tracer instance with precomputed grid parameters.
-    cell_centers : ndarray, shape (n_cells, 3)
-        Starting positions in Cartesian (x, y, z) coordinates.
-    directions : ndarray, shape (n_dirs, 3)
-        Direction vectors.
-    n_field : ndarray
-        Density field to integrate.
-    max_steps : int, optional
-        Maximum integration steps per ray.
-    
-    Returns
-    -------
-    N_all : ndarray
-        Integrated column densities, shape (n_cells, n_dirs).
-    """
-    cell_centers = _as_f64("cell_centers", cell_centers)
-    directions = _as_f64("directions", directions)
-    n_field = _as_f64("n_field", n_field)
-
-    fields_stack = n_field[None, ...]  # (1, nx, ny, nz)
-    N_all = integrate_rays_multi(
-        tracer,
-        cell_centers,
-        directions,
-        fields_stack,
-        max_steps=max_steps,
-    )  # (n_cells, n_dirs, 1)
-    return N_all[:, :, 0]
 
 
 def integrate_rays_multi(
