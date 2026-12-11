@@ -1,8 +1,10 @@
 """Tests for RADMC-3D external radiation field assembly.
 
-These tests use analytic blackbody/CMB checks and tiny synthetic wavelength
-files to protect external UV/IR intensity scaling and writer policy.
+Uses analytic blackbody/CMB checks and synthetic wavelength grids to protect
+external UV/IR intensity scaling, bolometric conservation, and writer policy.
 """
+
+from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,93 +12,53 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from diskbridge.radmc3d.writer import C_CGS, T_CMB, RadWriter
 from diskbridge._constants import SIGMA_SB
 from diskbridge._units import Quantity
+from diskbridge.radmc3d.writer import C_CGS, T_CMB, RadWriter
 
 
 def _writer() -> RadWriter:
     return RadWriter.__new__(RadWriter)
 
 
-def _isrf_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "data" / "ISRF.dat"
+def _data_path(name: str) -> Path:
+    return Path(__file__).resolve().parents[2] / "data" / name
 
 
-def _ir_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "data" / "MMP83_IR.dat"
-
-
-def test_external_ir_background_disabled_gives_uv_plus_cmb():
+def test_external_radiation_scaling_and_bolometric_ir_conservation():
+    """Disabling IR leaves UV+CMB; enabling IR adjusts chi_IR to conserve sigma*T_back^4/pi."""
     w = _writer()
+    isrf_path = _data_path("ISRF.dat")
+    ir_path = _data_path("MMP83_IR.dat")
     lam_cm = np.logspace(np.log10(0.0912), np.log10(3000.0), 1600) * 1.0e-4
     nu = C_CGS / lam_cm
-    lam_tab_cm, i_nu_tab = w._load_leiden_draine_i_nu(_isrf_path())
+    lam_tab_cm, i_nu_tab = w._load_leiden_draine_i_nu(isrf_path)
     i_draine = np.zeros_like(lam_cm)
-    m = (lam_cm >= lam_tab_cm.min()) & (lam_cm <= lam_tab_cm.max())
-    i_draine[m] = np.exp(
-        np.interp(np.log(lam_cm[m]), np.log(lam_tab_cm), np.log(i_nu_tab))
-    )
-
-    result = w._make_external_i_nu(
-        lam_cm,
-        chi=0.1,
-        isrf_path=_isrf_path(),
-        ir_path=_ir_path(),
-        include_ir_background=False,
-        T_back_ir=10.0,
-        include_cmb=True,
-    )
-
-    np.testing.assert_allclose(
-        result,
-        0.1 * i_draine + w._planck_B_nu(nu, T_CMB),
-        rtol=1.0e-14,
-        atol=0.0,
-    )
-
-
-def test_external_uv_chi_adjusts_draine_and_forces_chi_ir_to_adjust():
-    w = _writer()
-    lam_cm = np.logspace(np.log10(0.0912), np.log10(3000.0), 1600) * 1.0e-4
-    nu = C_CGS / lam_cm
-    lam_tab_cm, i_nu_tab = w._load_leiden_draine_i_nu(_isrf_path())
-    i_draine = np.zeros_like(lam_cm)
-    m = (lam_cm >= lam_tab_cm.min()) & (lam_cm <= lam_tab_cm.max())
-    i_draine[m] = np.exp(
-        np.interp(np.log(lam_cm[m]), np.log(lam_tab_cm), np.log(i_nu_tab))
-    )
+    mask = (lam_cm >= lam_tab_cm.min()) & (lam_cm <= lam_tab_cm.max())
+    i_draine[mask] = np.exp(np.interp(np.log(lam_cm[mask]), np.log(lam_tab_cm), np.log(i_nu_tab)))
     i_cmb = w._planck_B_nu(nu, T_CMB)
-    i_ir_shape = w._load_mmp83_ir_i_nu(lam_cm, _ir_path())
+    i_ir_shape = w._load_mmp83_ir_i_nu(lam_cm, ir_path)
 
-    chi_ir_low_uv = w._compute_chi_ir(0.1 * i_draine, i_ir_shape, i_cmb, nu, 10.0)
-    chi_ir_high_uv = w._compute_chi_ir(1.0 * i_draine, i_ir_shape, i_cmb, nu, 10.0)
-    low = w._make_external_i_nu(
-        lam_cm,
-        chi=0.1,
-        isrf_path=_isrf_path(),
-        ir_path=_ir_path(),
-        T_back_ir=10.0,
+    no_ir = w._make_external_i_nu(
+        lam_cm, chi=0.1, isrf_path=isrf_path, ir_path=ir_path,
+        include_ir_background=False, T_back_ir=10.0, include_cmb=True,
     )
-    high = w._make_external_i_nu(
-        lam_cm,
-        chi=1.0,
-        isrf_path=_isrf_path(),
-        ir_path=_ir_path(),
-        T_back_ir=10.0,
-    )
+    np.testing.assert_allclose(no_ir, 0.1 * i_draine + i_cmb, rtol=1.0e-14, atol=0.0)
+
+    chi_ir_low = w._compute_chi_ir(0.1 * i_draine, i_ir_shape, i_cmb, nu, 10.0)
+    chi_ir_high = w._compute_chi_ir(1.0 * i_draine, i_ir_shape, i_cmb, nu, 10.0)
+    low = w._make_external_i_nu(lam_cm, chi=0.1, isrf_path=isrf_path, ir_path=ir_path, T_back_ir=10.0)
+    high = w._make_external_i_nu(lam_cm, chi=1.0, isrf_path=isrf_path, ir_path=ir_path, T_back_ir=10.0)
     target = (SIGMA_SB / np.pi) * 10.0**4
 
-    assert chi_ir_low_uv >= 0.0
-    assert chi_ir_low_uv == pytest.approx(92.0, rel=0.02)
-    assert chi_ir_high_uv >= 0.0
-    assert chi_ir_high_uv < chi_ir_low_uv
+    assert 0.0 <= chi_ir_high < chi_ir_low
+    assert chi_ir_low == pytest.approx(92.0, rel=0.02)
     assert w._integrate_i_nu(high - low, nu) == pytest.approx(0.0, abs=2.0e-6)
     assert w._integrate_i_nu(low, nu) == pytest.approx(target, rel=2.0e-3)
     assert w._integrate_i_nu(high, nu) == pytest.approx(target, rel=2.0e-3)
 
 
-def test_external_ir_background_requires_wavelength_grid_to_3000_micron(tmp_path):
+def test_external_ir_background_requires_wavelength_grid_to_3000_micron(tmp_path: Path):
     w = _writer()
     w.organize_files = False
     w.inputs_dir = "radmc3d_inputs"
@@ -108,19 +70,14 @@ def test_external_ir_background_requires_wavelength_grid_to_3000_micron(tmp_path
         external_cmb=True,
     )
     wav = np.array([0.1, 1.0, 1000.0])
-    with (tmp_path / "wavelength_micron.inp").open("w") as f:
-        f.write(f"{wav.size}\n")
-        for val in wav:
-            f.write(f"{val:.16e}\n")
-
-    with pytest.raises(
-        ValueError,
-        match="MMP83 IR background normalization requires lambda_max >= 3000 micron",
-    ):
+    (tmp_path / "wavelength_micron.inp").write_text(
+        f"{wav.size}\n" + "\n".join(f"{val:.16e}" for val in wav) + "\n"
+    )
+    with pytest.raises(ValueError, match="MMP83 IR background normalization requires lambda_max >= 3000 micron"):
         w.write_external_source(tmp_path)
 
 
-def test_configured_external_source_rejects_existing_mismatch(tmp_path):
+def test_configured_external_source_rejects_existing_mismatch(tmp_path: Path):
     w = _writer()
     w.organize_files = False
     w.inputs_dir = "radmc3d_inputs"
@@ -131,11 +88,10 @@ def test_configured_external_source_rejects_existing_mismatch(tmp_path):
         external_ir_Tback=Quantity(10.0, "K"),
         external_cmb=True,
     )
-    wavelengths = np.logspace(np.log10(0.0912), np.log10(10000.0), 32)
-    with (tmp_path / "wavelength_micron.inp").open("w") as handle:
-        handle.write(f"{wavelengths.size}\n")
-        for wavelength in wavelengths:
-            handle.write(f"{wavelength:.16e}\n")
+    wav = np.logspace(np.log10(0.0912), np.log10(10000.0), 32)
+    (tmp_path / "wavelength_micron.inp").write_text(
+        f"{wav.size}\n" + "\n".join(f"{val:.16e}" for val in wav) + "\n"
+    )
 
     source_path = w.ensure_external_source(tmp_path)
     expected = source_path.read_text()

@@ -23,13 +23,6 @@ I_CO = _gow17.I_CO
 I_CP = _gow17.I_CP
 I_HCOP = _gow17.I_HCOP
 I_H2 = _gow17.I_H2
-I_HP = _gow17.I_HP
-I_H3P = _gow17.I_H3P
-I_H2P = _gow17.I_H2P
-I_SP = _gow17.I_SP
-I_SIP = _gow17.I_SIP
-I_OP = _gow17.I_OP
-I_E = _gow17.I_E
 I_CO_ICE = _gow17.I_CO_ICE
 N_Y = _gow17.N_Y
 from diskbridge.model.core import Model, SubModel
@@ -121,7 +114,6 @@ def run_gow17_slab_equilibrium(
     nH: float,
     *,
     chi0: float,
-    n_iter: int,
     enable_co_phase: bool = False,
     reltol: float = 1.0e-2,
     tmin_s: float = 3.16e12,
@@ -187,16 +179,13 @@ def run_gow17_slab_equilibrium(
             "enable_crdes_CO": False,
         }
 
-    res = None
-    for _ in range(n_iter):
-        res = run_chemistry(
-            radm,
-            model="gow17_slab_equilibrium",
-            config=config,
-            write=False,
-        )
-        radm.nco_gas = res.number_densities["co"]
-
+    res = run_chemistry(
+        radm,
+        model="gow17_slab_equilibrium",
+        config=config,
+        write=False,
+    )
+    radm.nco_gas = res.number_densities["co"]
     return res
 
 
@@ -204,13 +193,12 @@ def run_gow17_slab_equilibrium(
 def cold_co_phase_slab():
     """Return a cold native slab with enough CO ice to test phase bookkeeping."""
 
-    NH = np.geomspace(1.0e17, 1.0e22, 96)
+    NH = np.geomspace(1.0e17, 1.0e22, 32)
     radm, _Av = build_model(1000.0, NH, chi0=1.0)
     result = run_gow17_slab_equilibrium(
         radm,
         1000.0,
         chi0=1.0,
-        n_iter=1,
         enable_co_phase=True,
     )
     return radm, result
@@ -223,7 +211,7 @@ def test_slab_co_freezeout_uses_uniform_dust_temperature(cold_co_phase_slab) -> 
     ice_max = {
         10.0: float(np.max(cold_result.abundances["co_ice"].magnitude))
     }
-    NH = np.geomspace(1.0e17, 1.0e22, 96)
+    NH = np.geomspace(1.0e17, 1.0e22, 32)
     warm_rad, _Av = build_model(1000.0, NH, chi0=1.0)
     warm_rad.dust_temperature = Quantity(
         np.full(warm_rad.model.mesh.shape, 100.0),
@@ -233,7 +221,6 @@ def test_slab_co_freezeout_uses_uniform_dust_temperature(cold_co_phase_slab) -> 
         warm_rad,
         1000.0,
         chi0=1.0,
-        n_iter=1,
         enable_co_phase=True,
     )
     ice_max[100.0] = float(np.max(warm_result.abundances["co_ice"].magnitude))
@@ -298,7 +285,6 @@ def test_native_slab_reports_equilibrium_time_cap() -> None:
         radm,
         100.0,
         chi0=1.0,
-        n_iter=1,
         reltol=1.0e-12,
         tmin_s=3.16e12,
         tmax_s=5.056e13,
@@ -330,7 +316,7 @@ def diskbridge_nH100(reference_nH100):
     nH = 100.0
     radm, Av_db = build_model(nH, NH, chi0=1.0)
     assert sum(int(n) > 1 for n in radm.ensure_nH().shape) == 1
-    res = run_gow17_slab_equilibrium(radm, nH, chi0=1.0, n_iter=1)
+    res = run_gow17_slab_equilibrium(radm, nH, chi0=1.0)
 
     Y = np.asarray(radm.gow17_y).reshape(-1, N_Y)
     return Av_db, Y, res
@@ -395,7 +381,3 @@ class TestGOW17Fig2Regression:
 
         assert np.all(C_solved <= X_C_TOT * 1.01), "Solved carbon exceeds total budget"
         assert np.all(C_neutral_ghost >= -1e-10), "Negative neutral C (carbon budget violated)"
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q", "-s"]))

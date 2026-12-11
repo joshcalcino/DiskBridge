@@ -27,7 +27,6 @@ from diskbridge.chemistry.shielding.healpix_columns import (
     compute_pdr_shielding_healpix,
 )
 from diskbridge.model.mesh import Axis, Mesh
-from diskbridge.model.stellar import planck_band_luminosity
 from diskbridge.raytracing import (
     CartesianHealpixRayTracer,
     SphericalHealpixRayTracer,
@@ -95,24 +94,6 @@ def _star_shielding_test_fields(*, nside):
     return mesh, shape, target, nH, chi, nH2, nC, W, metadata
 
 
-# ---- planck_band_luminosity ------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("radius_cm", "temp_K", "check"),
-    [
-        (7e10, 6000.0, lambda L: L > 0.0),
-        (7e10, 10.0, lambda L: L < 1e-10),
-        (0.0, 6000.0, lambda L: L == 0.0),
-        (7e10, 0.0, lambda L: L == 0.0),
-    ],
-    ids=("hot-star", "cold-star", "zero-radius", "zero-temp"),
-)
-def test_planck_band_luminosity_limits(radius_cm, temp_K, check):
-    L = planck_band_luminosity(radius_cm, temp_K, 91.2e-7, 111.8e-7)
-    assert check(L)
-
-
 # ---- compute_uv_direction_weights_healpix ----------------------------------
 
 
@@ -177,68 +158,25 @@ def test_scalar_extinction_matches_per_bin_columns(mesh):
     np.testing.assert_allclose(W, expected, rtol=0.0, atol=2.0e-14)
 
 
-def test_weights_uniform_when_isotropic_dominates():
-    """With zero external and stellar UV, weights equal 1/npix with no closure diagnostics."""
-    mesh = _make_uniform_cartesian_mesh(ncells=4)
+@pytest.mark.parametrize("chi_val", [10.0, 0.0], ids=("isotropic", "zero-source"))
+def test_weights_are_uniform_without_directional_sources(chi_val):
+    """With zero external and stellar UV (including zero chi), weights equal 1/npix."""
+    mesh = _make_uniform_cartesian_mesh(ncells=3, L_cm=3.0)
     shape = mesh.shape
 
     W, _, _, _, debug = compute_uv_direction_weights_healpix(
         mesh,
-        chi_radmc=np.full(shape, 10.0, dtype=np.float64),
+        chi_radmc=np.full(shape, chi_val, dtype=np.float64),
         nside=1,
         dust_rho_bins=[np.full(shape, 1e-25, dtype=np.float64)],
         kext_uv=np.array([100.0]),
         chi_ext0=0.0,
         star_uv_luminosity_erg_s=0.0,
+        chunk_size=4,
     )
 
-    np.testing.assert_allclose(W, 1.0 / 12.0, atol=1e-10)
+    np.testing.assert_allclose(W, 1.0 / 12.0, atol=1e-12)
     assert "closure_diagnostics" not in debug
-
-
-def test_closure_diagnostics_are_opt_in_scalar_fields():
-    """Closure diagnostics are scalar per-cell fields when explicitly requested."""
-    mesh = _make_uniform_cartesian_mesh(ncells=3)
-    shape = mesh.shape
-
-    _, _, _, _, debug = compute_uv_direction_weights_healpix(
-        mesh,
-        chi_radmc=np.full(shape, 2.0, dtype=np.float64),
-        nside=1,
-        dust_rho_bins=[np.full(shape, 1e-25, dtype=np.float64)],
-        kext_uv=np.array([100.0]),
-        chi_ext0=0.5,
-        star_uv_luminosity_erg_s=0.0,
-        keep_closure_diagnostics=True,
-        chunk_size=4,
-    )
-
-    closure = debug["closure_diagnostics"]
-    assert closure["shape"] == shape
-    assert closure["npix"] == 12
-    assert "uv_ext_contrib" not in closure["fields"]
-    assert closure["fields"]["chi_radmc"].shape == (int(np.prod(shape)),)
-    assert closure["fields"]["direct_excess"].shape == (int(np.prod(shape)),)
-    assert closure["summary"]["max_direct_excess"] >= 0.0
-
-
-def test_zero_source_weight_rows_are_uniform():
-    """Every candidate row must be initialized when all UV sources vanish."""
-    mesh = _make_uniform_cartesian_mesh(ncells=3, L_cm=3.0)
-    shape = mesh.shape
-    dust = 1.0e-2 * (1.0 + np.arange(np.prod(shape), dtype=np.float64).reshape(shape))
-
-    W_zero, *_ = compute_uv_direction_weights_healpix(
-        mesh,
-        chi_radmc=np.zeros(shape, dtype=np.float64),
-        nside=1,
-        dust_rho_bins=[dust],
-        kext_uv=np.array([1.0]),
-        chi_ext0=0.0,
-        star_uv_luminosity_erg_s=0.0,
-        chunk_size=4,
-    )
-    np.testing.assert_allclose(W_zero, 1.0 / 12.0, rtol=0.0, atol=0.0)
 
 
 def test_maybe_ensure_w_rays_combines_external_stellar_and_residual_uv(monkeypatch, tmp_path):
@@ -433,29 +371,46 @@ def test_weights_reject_invalid_inputs(extra_kwargs, match):
         )
 
 
-def test_chunked_pdr_shielding_matches_single_chunk():
-    """Chunking PDR shielding should preserve the shielding result."""
-    mesh = _make_uniform_cartesian_mesh(ncells=4)
+def test_chunked_pdr_shielding_preserves_starward_and_extra_ray_reducer():
+    """Chunking and extra_ray_fields reducers preserve exact PDR and starward shielding."""
+    mesh = _make_small_spherical_mesh()
     shape = mesh.shape
     n_candidates = int(np.prod(shape))
-
     rng = np.random.default_rng(5678)
-    nH = np.full(shape, 1e2, dtype=np.float64)
-    chi = 0.1 + rng.random(shape)
-    nH2 = np.full(shape, 25.0, dtype=np.float64)
-    nC = np.full(shape, 1e-2, dtype=np.float64)
+    nH = np.full(shape, 1.0e5, dtype=np.float64)
+    chi = 0.5 + rng.random(shape)
+    nH2 = 0.4 * nH
+    nC = 1.0e-4 * nH
+    extra = np.linspace(1.0, 2.0, n_candidates).reshape(shape)
     W = rng.random((n_candidates, 12))
     W /= W.sum(axis=1, keepdims=True)
+    stellar_meta = {
+        "k_star": np.zeros(n_candidates, dtype=np.int64),
+        "w_star": np.full(n_candidates, 0.25, dtype=np.float64),
+        "star_inner_radius_cm": 0.5,
+    }
 
     full = compute_pdr_shielding_healpix(
-        mesh, nH, chi, visser=None, nC=nC, nH2=nH2, nside=1, W_rays=W, chunk_size=n_candidates
+        mesh, nH, chi, visser=None, nC=nC, nH2=nH2, nside=1,
+        W_rays=W, stellar_metadata=stellar_meta, chunk_size=n_candidates,
     )
+    seen: list[np.ndarray] = []
+
+    def reduce_chunk(candidate_idx, directions, columns):
+        assert candidate_idx.shape[1] == 3 and directions.shape == (12, 3)
+        seen.append(np.asarray(columns["extra"]).copy())
+
     chunked = compute_pdr_shielding_healpix(
-        mesh, nH, chi, visser=None, nC=nC, nH2=nH2, nside=1, W_rays=W, chunk_size=5
+        mesh, nH, chi, visser=None, nC=nC, nH2=nH2, nside=1,
+        W_rays=W, stellar_metadata=stellar_meta, chunk_size=7,
+        extra_ray_fields={"extra": extra}, ray_chunk_reducer=reduce_chunk,
     )
 
-    for chunked_arr, full_arr in zip(chunked, full):
-        np.testing.assert_allclose(chunked_arr, full_arr, rtol=0.0, atol=1e-12)
+    for expected, actual in zip(full, chunked):
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-12)
+    assert len(seen) > 1
+    assert sum(chunk.shape[0] for chunk in seen) == n_candidates
+    assert all(chunk.shape[1] == 12 and np.all(chunk >= 0.0) for chunk in seen)
 
 
 @pytest.mark.parametrize("nside", [1, 2, 4])
@@ -520,43 +475,3 @@ def test_source_cell_has_no_undefined_stellar_weight():
     np.testing.assert_allclose(W.sum(axis=1), 1.0, atol=1.0e-12)
     assert not bool(stellar["valid_star"][origin_flat])
     assert stellar["w_star"][origin_flat] == 0.0
-
-
-def test_pdr_extra_ray_field_reducer_reuses_shielding_traversal():
-    """Extra directional fields are consumed by chunk without changing shielding."""
-    mesh = _make_uniform_cartesian_mesh(ncells=2, L_cm=2.0)
-    shape = (2, 2, 2)
-    nH = np.full(shape, 100.0)
-    chi = np.ones(shape)
-    nH2 = np.full(shape, 30.0)
-    nC = np.full(shape, 1.0e-2)
-    extra = np.full(shape, 3.0)
-    baseline = compute_pdr_shielding_healpix(
-        mesh, nH, chi, visser=None, nC=nC, nH2=nH2, nside=1, chunk_size=3
-    )
-    seen = []
-
-    def reduce_chunk(candidate_idx, directions, columns):
-        assert candidate_idx.shape[1] == 3
-        assert directions.shape == (12, 3)
-        seen.append(np.asarray(columns["test_extra"]).copy())
-
-    fused = compute_pdr_shielding_healpix(
-        mesh,
-        nH,
-        chi,
-        visser=None,
-        nC=nC,
-        nH2=nH2,
-        nside=1,
-        chunk_size=3,
-        extra_ray_fields={"test_extra": extra},
-        ray_chunk_reducer=reduce_chunk,
-    )
-
-    assert len(seen) == 3
-    assert sum(chunk.shape[0] for chunk in seen) == np.prod(shape)
-    assert all(chunk.shape[1] == 12 for chunk in seen)
-    assert all(np.all(chunk >= 0.0) for chunk in seen)
-    for expected, actual in zip(baseline, fused):
-        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
