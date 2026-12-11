@@ -332,7 +332,10 @@ def stokes_number(
 ) -> Quantity:
     """Compute Stokes number for Epstein drag regime.
     
-    St = Omega_K * t_s where t_s = (rho_s * a) / (rho_g * c_s)
+    St = Omega_K * t_s where t_s = (rho_s * a) / (rho_g * v_th) and
+    v_th = sqrt(8 / pi) * c_s = sqrt(8 * k_B * T / (pi * mu * m_H)) is the
+    Maxwellian mean thermal speed (giving midplane St_0 = (pi / 2) * rho_s * a / Sigma_g
+    in a vertically isothermal Gaussian disk).
     
     Parameters
     ----------
@@ -359,7 +362,8 @@ def stokes_number(
     Valid in the Epstein drag regime where grain size << gas mean free path.
     """
     c_s = np.sqrt(k_B * gas_temperature / (mean_molecular_weight * m_H))
-    t_s = (grain_density * grain_size) / (gas_density * c_s)
+    v_th = np.sqrt(8.0 / np.pi) * c_s
+    t_s = (grain_density * grain_size) / (gas_density * v_th)
     St = keplerian_freq * t_s
     
     return St

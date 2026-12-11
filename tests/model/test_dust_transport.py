@@ -308,7 +308,7 @@ def _underresolved_settling_model(make_spherical_model, *, outer_density, soft_w
 def test_radial_amax_normalizes_underflowed_tails_and_preserves_symmetry(make_spherical_model, spherical_cell_volumes):
     """Positive targets normalize underflowed integrated tails and assign equal mass to symmetric inner boundaries."""
     model = _underresolved_settling_model(
-        make_spherical_model, outer_density=2.0e-18, soft_weight=1.0,
+        make_spherical_model, outer_density=1.0e-18, soft_weight=1.0,
         theta_offsets=(-0.03, -0.01, 0.01, 0.04), theta_weight=(1.0, 0.0, 1.0),
     )
     for i in range(2):
