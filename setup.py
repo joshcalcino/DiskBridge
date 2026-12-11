@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from pathlib import Path
 
 import numpy as np
@@ -32,9 +33,14 @@ def _gow17_extension() -> Extension:
         "sundials_core",
     ]
 
-    extra_compile_args = ["-O3", "-std=c++17", "-fopenmp"]
-
+    arch_flags = shlex.split(os.environ.get("DISKBRIDGE_ARCH_FLAGS", ""))
+    extra_compile_args = ["-O3", "-std=c++17", "-fopenmp", "-fno-math-errno"]
     extra_link_args: list[str] = ["-fopenmp"]
+    if os.name != "nt" and os.environ.get("DISKBRIDGE_LTO", "1") != "0":
+        extra_compile_args.append("-flto")
+        extra_link_args.append("-flto")
+    extra_compile_args.extend(arch_flags)
+    extra_link_args.extend(arch_flags)
     runtime_library_dirs: list[str] = []
     if os.name != "nt":
         runtime_library_dirs = [str(sundials_lib)]
