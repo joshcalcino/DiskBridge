@@ -68,6 +68,18 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Changed
 
+- `compute_escape_probabilities_healpix` now uses canonical line-last
+  `alpha0_stack` shape `(n0, n1, n2, nlin)` (matching `velocity_xyz`'s
+  `(n0, n1, n2, 3)`), skips line accumulation when Doppler `overlap == 0.0`,
+  and uses precomputed spherical `cos(theta)`/`cos(phi)`/`sin(phi)` tables and
+  inlined `_doppler_overlap` across both velocity-coherent kernels.
+- Added vectorized `cell_centers_xyz(candidate_idx)` on
+  `SphericalHealpixRayTracer` and `CartesianHealpixRayTracer` (adopted across
+  shielding, external non-LTE, and layered-column workflows), hoisted
+  `fields_stack` out of the `compute_pdr_shielding_healpix` chunk loop,
+  switched `compute_uv_products` to single-pass log-linear interpolation, and
+  routed fixed-`b` `VisserShielding.theta()` through parallel Numba kernels
+  with cached header parsing.
 - Enforced strict binary-only RADMC-3D field I/O across writers, readers, and
   imaging: `RadWriter.{write_dust_density, write_gas_temperature,
   write_number_density, write_gas_velocity}` and `chemistry.io.write_gas_temperature`

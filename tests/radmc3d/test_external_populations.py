@@ -127,7 +127,7 @@ def test_cartesian_beta_optically_thin_returns_one():
     )
     tracer = CartesianHealpixRayTracer(mesh, nside=1)
     nlin = 2
-    alpha0 = np.zeros((nlin, nx, ny, nz), dtype=np.float64)  # optically thin
+    alpha0 = np.zeros((nx, ny, nz, nlin), dtype=np.float64)  # optically thin
     velocity = np.zeros((nx, ny, nz, 3), dtype=np.float64)
     a_line = np.full((nx, ny, nz), 1.0e5, dtype=np.float64)
     dirs = _healpix_dirs_nside(1)  # 12 pixels
@@ -178,7 +178,7 @@ def test_cartesian_beta_thick_uniform_decreases_with_alpha0():
 
     betas = []
     for alpha in [0.0, 0.1, 1.0, 10.0]:
-        alpha0 = np.full((nlin, nx, ny, nz), alpha, dtype=np.float64)
+        alpha0 = np.full((nx, ny, nz, nlin), alpha, dtype=np.float64)
         b = compute_escape_probabilities_healpix(
             mesh=mesh,
             tracer=tracer,
@@ -195,6 +195,59 @@ def test_cartesian_beta_thick_uniform_decreases_with_alpha0():
     assert betas[0] == pytest.approx(1.0, rel=1e-12)
     assert betas[0] > betas[1] > betas[2] > betas[3]
     assert betas[3] < 0.5  # very optically thick
+
+
+def test_escape_probabilities_reject_line_first_alpha0_shape():
+    """Line-first (nlin, n0, n1, n2) alpha0_stack must fail loudly."""
+    edges = np.array([0.0, 1.0, 2.0], dtype=np.float64)
+    mesh = Mesh.cartesian(
+        x=Axis(edges=Quantity(edges, "cm")),
+        y=Axis(edges=Quantity(edges, "cm")),
+        z=Axis(edges=Quantity(edges, "cm")),
+    )
+    tracer = CartesianHealpixRayTracer(mesh, nside=1)
+    with pytest.raises(ValueError, match="alpha0_stack must have shape"):
+        compute_escape_probabilities_healpix(
+            mesh=mesh,
+            tracer=tracer,
+            candidate_idx=np.array([[0, 0, 0]], dtype=np.int64),
+            cell_centers=np.array([[0.5, 0.5, 0.5]], dtype=np.float64),
+            dirs=np.array([[1.0, 0.0, 0.0]], dtype=np.float64),
+            alpha0_stack=np.ones((3, 2, 2, 2), dtype=np.float64),
+            velocity_xyz=np.zeros((2, 2, 2, 3), dtype=np.float64),
+            a_line=np.ones((2, 2, 2), dtype=np.float64),
+        )
+
+
+def test_escape_probabilities_zero_overlap_skips_off_resonance_cells():
+    """Cells far out of Doppler resonance contribute zero optical depth across all lines."""
+    from diskbridge.radmc3d.line_transfer.escape_healpix import _beta_of_tau
+
+    mesh = Mesh.cartesian(
+        x=Axis(edges=Quantity(np.array([0.0, 1.0, 2.0]), "cm")),
+        y=Axis(edges=Quantity(np.array([0.0, 1.0]), "cm")),
+        z=Axis(edges=Quantity(np.array([0.0, 1.0]), "cm")),
+    )
+    tracer = CartesianHealpixRayTracer(mesh, nside=1)
+    alpha0 = np.zeros((2, 1, 1, 3), dtype=np.float64)
+    alpha0[0, 0, 0, :] = [0.4, 1.2, 3.0]
+    alpha0[1, 0, 0, :] = [1.0e6, 1.0e6, 1.0e6]  # Huge opacity, off-resonance.
+    velocity = np.zeros((2, 1, 1, 3), dtype=np.float64)
+    velocity[1, 0, 0, 0] = 1.0e4  # dv / a_line = 100 -> arg_sq = 1e4 > 745.
+    a_line = np.full((2, 1, 1), 100.0, dtype=np.float64)
+
+    beta = compute_escape_probabilities_healpix(
+        mesh=mesh,
+        tracer=tracer,
+        candidate_idx=np.array([[0, 0, 0]], dtype=np.int64),
+        cell_centers=np.array([[0.5, 0.5, 0.5]], dtype=np.float64),
+        dirs=np.array([[1.0, 0.0, 0.0]], dtype=np.float64),
+        alpha0_stack=alpha0,
+        velocity_xyz=velocity,
+        a_line=a_line,
+    )
+    expected = np.array([_beta_of_tau(0.5 * a) for a in (0.4, 1.2, 3.0)])
+    np.testing.assert_allclose(beta[0], expected, rtol=1.0e-13)
 
 
 # ---------------------------------------------------------------------------

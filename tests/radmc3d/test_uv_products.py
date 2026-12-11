@@ -261,3 +261,68 @@ def test_radmodel_postprocess_registers_uv_product_axis_orders():
     assert model.gas["F_CO_pdes_photon"].axis_order == ("x", "y", "z")
     assert "F_CO_pdes_photon_bands" not in model.gas
     assert rad.uv_products["F_CO_pdes_photon_bands"].magnitude.shape[1:] == (1, 1, 1)
+
+
+def test_single_pass_compute_uv_products_matches_separate_partition_integrals():
+    """Single-pass compute_uv_products and compute_chi_broad match separate passes bitwise."""
+    from diskbridge.radmc3d.uv_products import (
+        DEFAULT_UV_PRODUCT_SPECS,
+        compute_chi_broad,
+        integrate_draine_partitions,
+        integrate_partitions_loglinear,
+        make_uv_partitions,
+    )
+
+    lam_nm = np.unique(np.concatenate([np.linspace(91.2, 206.7, 35), UV_PRODUCT_EDGES_NM]))
+    freq_hz = C_CGS / (lam_nm * 1.0e-7)
+    rng = np.random.default_rng(1234)
+    jnu = 10.0 ** rng.uniform(-22.0, -16.0, size=(6, lam_nm.size))
+    jnu[0, 2:5] = 0.0  # Include exact-zero interval path.
+    mesh_shape = (2, 3, 1)
+
+    products = compute_uv_products(
+        Quantity(freq_hz, "Hz"),
+        Quantity(jnu, "erg/(s*cm^2*Hz*sr)"),
+        mesh_shape,
+        isrf_path=default_isrf_path(),
+        chunk_ncells=2,
+    )
+    chi_only = compute_chi_broad(
+        Quantity(freq_hz, "Hz"),
+        Quantity(jnu, "erg/(s*cm^2*Hz*sr)"),
+        mesh_shape,
+        isrf_path=default_isrf_path(),
+        chunk_ncells=2,
+    )
+
+    partitions = make_uv_partitions(DEFAULT_UV_PRODUCT_SPECS)
+    lam_from_freq = C_CGS / freq_hz * 1.0e7
+    e_ref = integrate_partitions_loglinear(
+        freq_hz, lam_from_freq, jnu, partitions, weighting="energy", chunk_ncells=2
+    )
+    p_ref = integrate_partitions_loglinear(
+        freq_hz, lam_from_freq, jnu, partitions, weighting="photon", chunk_ncells=2
+    )
+    draine = load_draine_reference(default_isrf_path())
+    de_ref = integrate_draine_partitions(draine, partitions, weighting="energy")
+    dp_ref = integrate_draine_partitions(draine, partitions, weighting="photon")
+
+    expected_chi = (np.sum(e_ref, axis=0) / float(np.sum(de_ref))).reshape(mesh_shape, order="F")
+    np.testing.assert_array_equal(products["chi_broad"].magnitude, expected_chi)
+
+    broad_partitions = make_uv_partitions((DEFAULT_UV_PRODUCT_SPECS[0],))
+    e_broad_ref = integrate_partitions_loglinear(
+        freq_hz, lam_from_freq, jnu, broad_partitions, weighting="energy", chunk_ncells=2
+    )
+    de_broad_ref = integrate_draine_partitions(draine, broad_partitions, weighting="energy")
+    expected_chi_only = (np.sum(e_broad_ref, axis=0) / float(np.sum(de_broad_ref))).reshape(
+        mesh_shape, order="F"
+    )
+    np.testing.assert_array_equal(chi_only.magnitude, expected_chi_only)
+
+    # Check photon-weighted product matches separate photon pass identically.
+    hard_idx = [i for i, p in enumerate(partitions) if p.lam_min_nm >= 91.2 - 1e-9 and p.lam_max_nm <= 111.8 + 1e-9]
+    expected_co = (np.sum(p_ref[hard_idx, :], axis=0) / float(np.sum(dp_ref[hard_idx]))).reshape(
+        mesh_shape, order="F"
+    )
+    np.testing.assert_array_equal(products["G_CO_diss"].magnitude, expected_co)
