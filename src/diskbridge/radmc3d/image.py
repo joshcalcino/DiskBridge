@@ -255,13 +255,11 @@ class RadImage:
             
             self.sizepix_x = data[0]
             self.sizepix_y = data[1]
+            # Keep wav, freq, and image aligned with the file's channel order.
+            # RADMC-3D line images sweep increasing wavelength (decreasing
+            # frequency, increasing line-of-sight velocity -widthkms..+widthkms).
             self.wav = data[2:2 + self.nfreq]
             self.freq = C_LIGHT / self.wav * 1e4
-            
-            # Reverse frequency array so it's in increasing order (for positive CDELT)
-            if self.nfreq > 1 and self.freq[0] > self.freq[1]:
-                self.freq = self.freq[::-1]
-                self.wav = self.wav[::-1]
             
             # Read image data
             if iformat == 1:
@@ -354,39 +352,20 @@ class RadImage:
         # Convert to Jy/pixel at specified distance
         conv = self.sizepix_x * self.sizepix_y / (dpc * PC)**2 * 1e23
         
-        # Prepare data array
+        # Extract (nx, ny, nfreq) slice and align channels to ascending frequency
+        img = self.image[:, :, istokes, :] if self.stokes else self.image
+        freq_out = np.asarray(self.freq, dtype=np.float64)
+        if self.nfreq > 1 and freq_out[0] > freq_out[-1]:
+            freq_out = freq_out[::-1]
+            img = img[:, :, ::-1]
+
+        # FITS axis order is (RA, Dec, Freq[, Stokes]) => NumPy ([Stokes,] Freq, Dec, RA)
+        cube = np.transpose(img, (2, 1, 0)).astype(np.float64, copy=False) * conv
         if casa:
-            # CASA format: [Stokes, Freq, Dec, RA]
-            data = np.zeros([1, self.nfreq, self.ny, self.nx], dtype=float)
-            if self.nfreq == 1:
-                if self.stokes:
-                    data[0, 0, :, :] = self.image[:, :, istokes, 0] * conv
-                else:
-                    data[0, 0, :, :] = self.image[:, :, 0] * conv
-            else:
-                for inu in range(self.nfreq):
-                    if self.stokes:
-                        data[0, inu, :, :] = self.image[:, :, istokes, inu] * conv
-                    else:
-                        data[0, inu, :, :] = self.image[:, :, inu] * conv
-        else:
-            # Standard format: [Freq, RA, Dec]
-            data = np.zeros([self.nfreq, self.nx, self.ny], dtype=float)
-            if self.nfreq == 1:
-                if self.stokes:
-                    data[0, :, :] = self.image[:, :, istokes, 0] * conv
-                else:
-                    data[0, :, :] = self.image[:, :, 0] * conv
-            else:
-                for inu in range(self.nfreq):
-                    if self.stokes:
-                        data[inu, :, :] = self.image[:, :, istokes, inu] * conv
-                    else:
-                        data[inu, :, :] = self.image[:, :, inu] * conv
-                        
+            cube = cube[None, :, :, :]
+
         # Create FITS HDU
-        naxis = len(data.shape)
-        hdu = fits.PrimaryHDU(data.swapaxes(naxis - 1, naxis - 2))
+        hdu = fits.PrimaryHDU(cube)
         
         # Set WCS keywords
         # Axis 1: RA
@@ -403,7 +382,17 @@ class RadImage:
         hdu.header['CUNIT2'] = 'deg'
         hdu.header['CTYPE2'] = 'DEC--SIN'
         
-        # Axis 3: Frequency
+        # Axis 3: Frequency (ascending with channel index)
+        hdu.header['CRPIX3'] = 1.0
+        if self.nfreq == 1:
+            hdu.header['CDELT3'] = bandwidthmhz * 1e6
+            hdu.header['CRVAL3'] = float(freq_out[0])
+        else:
+            hdu.header['CDELT3'] = float((freq_out[-1] - freq_out[0]) / (self.nfreq - 1))
+            hdu.header['CRVAL3'] = float(freq_out[0])
+        hdu.header['CUNIT3'] = 'Hz'
+        hdu.header['CTYPE3'] = 'FREQ'
+
         if casa:
             # Axis 4 for CASA (Stokes)
             hdu.header['CRPIX4'] = 1.
@@ -412,40 +401,13 @@ class RadImage:
             hdu.header['CUNIT4'] = ''
             hdu.header['CTYPE4'] = 'STOKES'
             
-            # Axis 3 for CASA (Frequency)
-            hdu.header['CRPIX3'] = 1.0
-            if self.nfreq == 1:
-                hdu.header['CDELT3'] = bandwidthmhz * 1e6
-                hdu.header['CRVAL3'] = self.freq[0]
-            else:
-                # Use absolute value for positive CDELT (freq increases with channel)
-                # This matches fargo2radmc3d convention and standard FITS practice
-                # Since RADMC-3D gives freq in decreasing order, use minimum freq as CRVAL
-                hdu.header['CDELT3'] = abs(self.freq[1] - self.freq[0])
-                hdu.header['CRVAL3'] = self.freq[-1]  # Lowest frequency (last element)
-            hdu.header['CUNIT3'] = 'Hz'
-            hdu.header['CTYPE3'] = 'FREQ'
-        else:
-            hdu.header['CRPIX3'] = 1.0
-            if self.nfreq == 1:
-                hdu.header['CDELT3'] = bandwidthmhz * 1e6
-                hdu.header['CRVAL3'] = self.freq[0]
-            else:
-                # Use absolute value for positive CDELT (freq increases with channel)
-                # This matches fargo2radmc3d convention and standard FITS practice
-                # Since RADMC-3D gives freq in decreasing order, use minimum freq as CRVAL
-                hdu.header['CDELT3'] = abs(self.freq[1] - self.freq[0])
-                hdu.header['CRVAL3'] = self.freq[-1]  # Lowest frequency (last element)
-            hdu.header['CUNIT3'] = 'Hz'
-            hdu.header['CTYPE3'] = 'FREQ'
-            
         # Rest frequency
         if nu0 > 0:
             hdu.header['RESTFRQ'] = nu0
         elif self.nfreq == 1:
-            hdu.header['RESTFRQ'] = self.freq[0]
+            hdu.header['RESTFRQ'] = float(freq_out[0])
         else:
-            hdu.header['RESTFRQ'] = self.freq[self.nfreq // 2]
+            hdu.header['RESTFRQ'] = float(freq_out[self.nfreq // 2])
             
         # Brightness units
         hdu.header['BUNIT'] = 'Jy/pixel'

@@ -13,7 +13,8 @@ What is stored
 * Dust components (if present): multi-component configuration created via
   `model.dust.add_component_from_mask(...)`, including each component's
   distribution, parameters, and mask/weight field.
-* Realized per-bin dust temperatures in `model.dust._dust_fields`.
+* Realized dust fields in `model.dust._dust_fields` (per-bin temperatures and
+  explicit per-bin densities such as `density_bin_*`).
 
 Notes
 -----
@@ -203,9 +204,12 @@ def _write_dust(group: "h5py.Group", model: Any) -> None:
             _write_field(cg, "mask", comp.mask)
 
     temperatures_g = dg.create_group("temperatures")
+    fields_g = dg.create_group("fields")
     for name, field in dust._dust_fields.items():
         if name.startswith("temperature_bin_"):
             _write_field(temperatures_g, name, field)
+        else:
+            _write_field(fields_g, name, field)
 
 
 def _read_dust(group: "h5py.Group", model: Any) -> None:
@@ -227,7 +231,14 @@ def _read_dust(group: "h5py.Group", model: Any) -> None:
     if comps_g is None:
         return
 
-    for name in sorted(comps_g.keys()):
+    def _component_sort_key(group_name: str) -> tuple[int, int | str]:
+        if group_name.startswith("component_"):
+            suffix = group_name[len("component_"):]
+            if suffix.isdigit():
+                return (0, int(suffix))
+        return (1, group_name)
+
+    for name in sorted(comps_g.keys(), key=_component_sort_key):
         cg = comps_g[name]
 
         comp_meta = _json_loads(_as_str(cg.attrs["component_json"]))
@@ -277,6 +288,14 @@ def _read_dust(group: "h5py.Group", model: Any) -> None:
 
     dust._components = comps
     dust._has_region_components = bool(dg.attrs.get("has_region_components", False))
+    if len(comps) == 1 and not dust._has_region_components:
+        comp0 = comps[0]
+        dust.distribution = comp0.distribution
+        dust.dust_to_gas_ratio = comp0.dust_to_gas_ratio
+        dust.mode = comp0.mode
+        dust.alpha = comp0.alpha
+        dust.delta = comp0.delta
+        dust.mean_molecular_weight = comp0.mean_molecular_weight
 
     dust._global_bins = {}
     dust._bins = {}
@@ -299,10 +318,11 @@ def _read_dust(group: "h5py.Group", model: Any) -> None:
             )
             global_bin_idx += 1
 
-    temperatures_g = dg.get("temperatures")
-    if temperatures_g is not None:
-        for name in temperatures_g:
-            dust.register(str(name), _read_field(temperatures_g, str(name)))
+    for group_name in ("temperatures", "fields"):
+        sub_g = dg.get(group_name)
+        if sub_g is not None:
+            for name in sub_g:
+                dust.register(str(name), _read_field(sub_g, str(name)))
 
 
 # -----------------------------------------------------------------------------

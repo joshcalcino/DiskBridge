@@ -68,6 +68,20 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Changed
 
+- Enforced strict binary-only RADMC-3D field I/O across writers, readers, and
+  imaging: `RadWriter.{write_dust_density, write_gas_temperature,
+  write_number_density, write_gas_velocity}` and `chemistry.io.write_gas_temperature`
+  now always write binary files without `binary=` switches,
+  `RadData.read_mean_intensity_file` requires `.bout`, `RadWriter.radmc_spherical_phi_edges_rad`
+  rejects non-`[0, 2*pi]` spherical phi edges, and `RadImage` drops legacy
+  ASCII output/temperature references and the unused `readImage(..., binary=)`
+  parameter.
+- `coords.cartesian_from_spherical(r_grid, theta_grid, phi_grid)` now uses the
+  canonical `(r, theta, phi)` argument order matching `spherical_grids`.
+- `model.profiles.compute_cell_volumes` now accepts either a `Model` or a
+  `Mesh` directly; segmented-RT uncertainty/split helpers (`weighted_quantile`,
+  `paired_radial_uncertainty_metrics`, `find_noise_aware_split`) moved from
+  `diskbridge.model.profiles` to `diskbridge.radmc3d.segmented`.
 - `setup.py` now declares only the native `_gow17` C++ extension; package
   metadata, dependencies, and package data are sourced solely from
   `pyproject.toml`.
@@ -161,6 +175,43 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 - Brought the public `diskbridge.chemistry.shielding` docstrings (HEALPix and 1-D shielding, the Draine & Bertoldi H2 function, and the Visser table loader) to the NumPy-style + References standard.
 
 ### Fixed
+
+- Velocity-coherent spherical column integration
+  (`compute_velocity_coherent_columns_healpix`) now checks `r_edges[0]` at
+  `ir == 0` and supports explicit `spherical_inner_boundary` (`"vacuum_cavity"`
+  or `"stop"`) and `spherical_theta_boundary` (`"boundary_cell_to_rmax"` or
+  `"vacuum"`), eliminating spurious opacity across the excised central cavity
+  and matching `_integrate_velocity_coherent_spherical`.
+- `RadImage._readImageBinary` keeps `wav`, `freq`, and `image` aligned with the
+  file's channel order, and `RadImage.writeFits` reverses both frequency and
+  image channels when writing ascending-`FREQ` WCS headers (`CRVAL3 = min(freq)`,
+  positive `CDELT3`) while fixing the `casa=True` rectangular `(ny, nx)` layout.
+- `Gow17TimeStepper` now reads `fHplusgr`, `fCplusgr`, `fHeplusgr`,
+  `fSplusgr`, `fSiplusgr`, and `fCplusCR` from resolved GOW17 configuration
+  instead of hardcoding `1.0`, matching `run_gow17` and
+  `run_gow17_slab_equilibrium`.
+- GOW17 chemistry cache contexts now normalize the active merged UV products
+  (`G_CO_diss`, `G_H2_diss`, `G_C_ion`) to `"dimensionless"` instead of mapping
+  obsolete `chi_{h2,co,c}` keys.
+- `run_chemistry` resolves default `line_h2_opr` through `config.toml` rather
+  than hardcoding `3.0`, preserves saved `p-h2`/`o-h2` ratios when loading
+  existing or cached outputs, and skips rewriting `.binp` and JSON files on
+  cache hits or `load_existing=True`.
+- FARGO3D snapshot reading now strips 3-cell ghost layers only for axes read
+  from `domain_y.dat`/`domain_z.dat` (not ghost-free fallbacks), reindexes
+  `gasenergy` using the canonical `phi_order`, and applies the 3D `OMEGAFRAME`
+  corotating velocity shift with cylindrical radius `r * sin(theta)`.
+- Model HDF5 I/O (`model.io_hdf5`) now persists explicit non-temperature
+  `dust._dust_fields` entries (such as `density_bin_*` from radial dust
+  transport) under `dust/fields` and sorts `component_*` groups numerically.
+- Multi-component and empty `Dust` containers now report `'density' in dust`,
+  `keys()`, and `repr()` from `nbin > 0` instead of `distribution is not None`,
+  and raise `KeyError` when requesting `'density'` with zero bins.
+- Line-transfer collider normalization now shares one canonical helper across
+  `config.py` and `lines_inp.py` (fixing `"h_atom"` -> `"h"`), and
+  `NonLTELineTransferConfig` keeps `use_gow17_tgas` and `tgas_eq_tdust`
+  mutually exclusive across config construction, `radmc3d.inp` writing, and
+  staging.
 
 - External optical-constant inputs are staged with a numeric header and rows
   for optool, including sources with blank-separated or interior comments.
@@ -258,6 +309,16 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Removed
 
+- Removed silent no-op GOW17 configuration keys (`abstol0`,
+  `temperature.{max_thermal_iterations, thermal_rtol, thermal_atol}`) and
+  legacy fallback aliases (`checkpoint.path`, `rhs_residual_time`,
+  `gow17_meta.json`, recursive `dust_temperature.bdat` discovery in
+  `ensure_temperature_symlink`, pre-restart segmented manifest compatibility
+  shim, unused `RadModel.read_temperature`, and unused `wavelengths.py`
+  `wavelength_source='external'` / `n_uv_enforce` / `file_format='standard'`
+  branches).
+- Merged `diskbridge.radmc3d.line_transfer.external_validation` into
+  `diskbridge.radmc3d.line_transfer.validation`.
 - Removed dead zero-caller code across `src/diskbridge/`: obsolete `Params`
   keys (`turbvel`, `line_h2_opr`, `co_E_bind_co` on `Params`/`params.txt`),
   unused `Model`/`SubModel`/`Mesh`/`Disk`/`Dust` helpers (`get_variables`,
@@ -370,6 +431,18 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Internal
 
+- Consolidated RADMC-3D and core model plumbing: unified `mean_intensity.bout`
+  header parsing and binary validation plus streaming `read_levelpop_dat` in
+  `radmc3d/data.py`, unified scalar flattening and wavelength grid helpers
+  across `radmc3d/writer.py` and `radmc3d/wavelengths.py`, moved
+  `parse_radmc3d_inp`/`update_key_value_file` into `radmc3d/utils.py`, routed
+  `RadImage` through `SymlinkContext` + `run_radmc3d` and `run.organize_outputs`
+  through `cache.write_cache_context`, extracted pure `parse_params()` and
+  `_broadcast_param_group()` in `_params.py` (removing `_read_params_snapshot`),
+  eliminated redundant `gas_velocity.binp` hashing during external-population
+  staging, unified `Model._clone_metadata(mesh)` and skipped no-op `(1.0, 1.0)`
+  rescaling, and fixed `_warn_if_co_phase_settings_ignored` to check raw user
+  overrides.
 - Integrated code-map tag guidance into the capability registry, source tags,
   agent workflows, generated indexes, and capability-map tests.
 - Consolidated duplicated SHA256 file, array, and RADMC vector binary hashing

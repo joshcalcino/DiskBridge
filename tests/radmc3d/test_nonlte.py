@@ -30,6 +30,8 @@ from diskbridge.radmc3d.line_transfer import (
     validate_line_run,
     write_lines_inp,
 )
+from diskbridge.radmc3d.line_transfer.lines_inp import normalize_collider_name
+from diskbridge.radmc3d.line_transfer.validation import write_line_radmc3d_inp
 
 
 def _write_amr_grid(path: Path, nr: int = 2, ntheta: int = 1, nphi: int = 1) -> None:
@@ -421,3 +423,31 @@ def test_validation_accepts_radmc3d_binp_scalar_headers(tmp_path: Path) -> None:
 
     assert summary["ncells"] == 2
     assert summary["gas_temperature_file"].endswith("gas_temperature.binp")
+
+
+@pytest.mark.parametrize("raw", ["h", "h_atom", "h-atom", "H_ATOM"])
+def test_normalize_collider_name_handles_h_atom_variants(raw: str) -> None:
+    assert normalize_collider_name(raw) == "h"
+
+
+def test_nonlte_config_enforces_consistent_tgas_eq_tdust(tmp_path: Path) -> None:
+    """use_gow17_tgas and tgas_eq_tdust stay mutually exclusive across config and inp."""
+    default_cfg = NonLTELineTransferConfig()
+    assert default_cfg.use_gow17_tgas is True
+    assert default_cfg.tgas_eq_tdust is False
+
+    tdust_cfg = NonLTELineTransferConfig(use_gow17_tgas=False)
+    assert tdust_cfg.use_gow17_tgas is False
+    assert tdust_cfg.tgas_eq_tdust is True
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        NonLTELineTransferConfig(use_gow17_tgas=True, tgas_eq_tdust=True)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        NonLTELineTransferConfig(use_gow17_tgas=False, tgas_eq_tdust=False)
+
+    inp_path = tmp_path / "radmc3d.inp"
+    write_line_radmc3d_inp(inp_path, line_mode=3, config=tdust_cfg)
+    assert "tgas_eq_tdust = 1" in inp_path.read_text()
+
+    with pytest.raises(ValueError, match="lines_mode"):
+        write_line_radmc3d_inp(inp_path, line_mode=50, config=tdust_cfg)

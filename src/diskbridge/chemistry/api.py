@@ -9,6 +9,7 @@ import numpy as np
 if TYPE_CHECKING:
     from diskbridge.radmc3d.model import RadModel
 
+from diskbridge._config import resolve_model_config
 from diskbridge._logging import logger
 from diskbridge.chemistry.types import ChemistryResult
 from diskbridge.chemistry.registry import get_model_callable
@@ -218,27 +219,33 @@ def run_chemistry(
             model_config.setdefault("_output_dir", str(output_path))
             result = model_fn(rad, model_config)
 
+    loaded_existing = bool(loaded_from_cache or load_existing)
+
     if model_lower in {"gow17", "gow17_slab_equilibrium"}:
-        result = add_default_line_colliders_from_gow17(
-            result,
-            opr=config.get("line_h2_opr", 3.0),
+        missing_h2_spin = (
+            "p-h2" not in result.number_densities
+            or "o-h2" not in result.number_densities
         )
+        if not loaded_existing or missing_h2_spin or "line_h2_opr" in config:
+            gow17_cfg = resolve_model_config(("chemistry", "gow17"), overrides=config)
+            result = add_default_line_colliders_from_gow17(
+                result,
+                opr=gow17_cfg["line_h2_opr"],
+            )
 
     attach_chemistry_result_to_model(rad, result)
-    
-    if write and result.number_densities and (not load_existing or model_lower == "gow17"):
-        write_many(rad, result.number_densities, output_path)
 
-    if write and getattr(rad, 'Tgas_gow17', None) is not None and not load_existing:
-        write_gas_temperature(rad, output_dir=output_path)
+    result.meta["loaded_from_cache"] = loaded_existing
 
-    result.meta["loaded_from_cache"] = bool(loaded_from_cache or load_existing)
-
-    if write:
+    if write and not loaded_existing:
+        if result.number_densities:
+            write_many(rad, result.number_densities, output_path)
+        if getattr(rad, "Tgas_gow17", None) is not None:
+            write_gas_temperature(rad, output_dir=output_path)
         output_path.mkdir(parents=True, exist_ok=True)
-        if cache_context is None and model_lower == "gow17" and not load_existing:
+        if cache_context is None and model_lower == "gow17":
             cache_context = _gow17_cache_context(rad, config)
-        if cache_context is not None and not load_existing:
+        if cache_context is not None:
             write_cache_context(output_path, cache_context)
         (output_path / "chemistry_meta.json").write_text(
             json.dumps(jsonable(result.meta), indent=2, sort_keys=True) + "\n"
@@ -247,5 +254,5 @@ def run_chemistry(
             (output_path / "gow17_validation_summary.json").write_text(
                 json.dumps(jsonable(_gow17_validation_summary(result.meta)), indent=2, sort_keys=True) + "\n"
             )
-    
+
     return result

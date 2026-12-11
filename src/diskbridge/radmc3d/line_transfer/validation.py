@@ -36,13 +36,16 @@ def write_line_radmc3d_inp(
     """Write or update RADMC-3D settings for a staged line-transfer run."""
 
     line_mode = int(line_mode)
+    if abs(line_mode) == 50 and config.tgas_eq_tdust:
+        raise ValueError(
+            "External-population runs (|lines_mode| == 50) require "
+            "tgas_eq_tdust=False (use_gow17_tgas=True)"
+        )
     settings = {
         "incl_dust": str(int(config.incl_dust)),
         "incl_lines": "1",
         "lines_mode": str(line_mode),
-        "tgas_eq_tdust": "0"
-        if abs(line_mode) == 50 or config.use_gow17_tgas
-        else "1",
+        "tgas_eq_tdust": "1" if config.tgas_eq_tdust else "0",
         "itempdecoup": str(int(config.itempdecoup)),
         "rto_style": str(int(config.rto_style)),
         "lines_nonlte_maxiter": str(int(config.lines_nonlte_maxiter)),

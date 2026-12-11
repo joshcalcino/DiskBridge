@@ -1433,6 +1433,8 @@ class Dust(SubModel):
         Returns:
             Field containing total dust density
         """
+        if self.nbin == 0:
+            raise KeyError("No dust bins configured; total dust density is not available")
         # Sum over all bins (works for both proportional and settling modes)
         total_data = None
         first_field = None
@@ -1537,7 +1539,7 @@ class Dust(SubModel):
         
     def __contains__(self, key: str) -> bool:
         """Check if a dust field or bin exists."""
-        if key == 'density' and self.distribution is not None:
+        if key == 'density' and self.nbin > 0:
             return True
         if key in self._bins:
             return True
@@ -1546,7 +1548,7 @@ class Dust(SubModel):
     def keys(self):
         """Return available dust field and bin names."""
         keys = list(self._dust_fields.keys())
-        if self.distribution is not None:
+        if self.nbin > 0:
             keys.append('density')  # Total density always available
             keys.extend(self._bins.keys())
         return keys
@@ -1562,17 +1564,30 @@ class Dust(SubModel):
         return len(self._global_bins)
         
     def __repr__(self) -> str:
-        if self.distribution is None:
+        if self.nbin == 0:
             return "Dust(no distribution set)"
-        repr_str = (
-            f"Dust(nbin={self.nbin}, "
-            f"size_range={self.distribution.amin} to {self.distribution.amax}, "
-            f"dust/gas={self.dust_to_gas_ratio:.3e}, mode='{self.mode}'"
+        if self.distribution is not None and len(self._components) <= 1:
+            repr_str = (
+                f"Dust(nbin={self.nbin}, "
+                f"size_range={self.distribution.amin} to {self.distribution.amax}, "
+                f"dust/gas={self.dust_to_gas_ratio:.3e}, mode='{self.mode}'"
+            )
+            if self.mode == 'settling' and self.alpha is not None:
+                repr_str += f", alpha={self.alpha}"
+            repr_str += ")"
+            return repr_str
+        amin = min(
+            (dust_bin.size_min for dust_bin in self._bins.values()),
+            key=lambda q: q.to("cm").magnitude,
         )
-        if self.mode == 'settling' and self.alpha is not None:
-            repr_str += f", alpha={self.alpha}"
-        repr_str += ")"
-        return repr_str
+        amax = max(
+            (dust_bin.size_max for dust_bin in self._bins.values()),
+            key=lambda q: q.to("cm").magnitude,
+        )
+        return (
+            f"Dust(n_components={len(self._components)}, nbin={self.nbin}, "
+            f"size_range={amin} to {amax})"
+        )
         
     def __str__(self) -> str:
         return self.__repr__()

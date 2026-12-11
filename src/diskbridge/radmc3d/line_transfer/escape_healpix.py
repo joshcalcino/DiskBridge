@@ -588,6 +588,8 @@ def _integrate_velocity_coherent_spherical_columns(
     theta_edges: np.ndarray,
     phi_edges: np.ndarray,
     max_ray_steps: int,
+    inner_boundary_mode: int,
+    theta_boundary_mode: int,
 ) -> np.ndarray:
     """Integrate one coherent field with direction-major parallel work."""
 
@@ -597,6 +599,8 @@ def _integrate_velocity_coherent_spherical_columns(
     out = np.zeros((n_dirs, n_cand), dtype=np.float64)
     rmin = r_edges[0]
     rmax = r_edges[-1]
+    has_lower_theta_exterior = theta_edges[0] > 0.0
+    has_upper_theta_exterior = theta_edges[-1] < np.pi
 
     # Direction-major ordering distributes the complete set of source-cell
     # path lengths across each worker instead of assigning a radial block of
@@ -643,14 +647,13 @@ def _integrate_velocity_coherent_spherical_columns(
             hit_dim = -1
             hit_side = -1
 
-            if ir > 0:
-                value = _t_to_radius_boundary(
-                    x, y, z, ux, uy, uz, r_edges[ir]
-                )
-                if value < t_min:
-                    t_min = value
-                    hit_dim = 0
-                    hit_side = 0
+            value = _t_to_radius_boundary(
+                x, y, z, ux, uy, uz, r_edges[ir]
+            )
+            if value < t_min:
+                t_min = value
+                hit_dim = 0
+                hit_side = 0
             if ir < nr:
                 value = _t_to_radius_boundary(
                     x, y, z, ux, uy, uz, r_edges[ir + 1]
@@ -659,7 +662,10 @@ def _integrate_velocity_coherent_spherical_columns(
                     t_min = value
                     hit_dim = 0
                     hit_side = 1
-            if it > 0:
+            if it > 0 or (
+                theta_boundary_mode == _THETA_BOUNDARY_VACUUM
+                and has_lower_theta_exterior
+            ):
                 value = _t_to_theta_boundary(
                     x, y, z, ux, uy, uz, theta_edges[it]
                 )
@@ -667,7 +673,10 @@ def _integrate_velocity_coherent_spherical_columns(
                     t_min = value
                     hit_dim = 1
                     hit_side = 0
-            if it < nt - 1:
+            if it < nt - 1 or (
+                theta_boundary_mode == _THETA_BOUNDARY_VACUUM
+                and has_upper_theta_exterior
+            ):
                 value = _t_to_theta_boundary(
                     x, y, z, ux, uy, uz, theta_edges[it + 1]
                 )
@@ -715,7 +724,31 @@ def _integrate_velocity_coherent_spherical_columns(
 
             if hit_dim == 0:
                 if hit_side == 0:
-                    ir -= 1
+                    if ir > 0:
+                        ir -= 1
+                    elif inner_boundary_mode == _INNER_BOUNDARY_STOP:
+                        ir = -1
+                    else:
+                        t_cavity = _t_to_radius_boundary(
+                            x, y, z, ux, uy, uz, rmin
+                        )
+                        if not np.isfinite(t_cavity) or t_cavity <= 0.0:
+                            ir = -1
+                        else:
+                            probe = 1.0e-9 * max(rmin, 1.0)
+                            travel = t_cavity + probe
+                            x += ux * travel
+                            y += uy * travel
+                            z += uz * travel
+                            ir, it, ip = _spherical_indices_at_point(
+                                x,
+                                y,
+                                z,
+                                r_edges,
+                                theta_edges,
+                                phi_edges,
+                                theta_boundary_mode,
+                            )
                 else:
                     ir += 1
             elif hit_dim == 1:
@@ -732,6 +765,17 @@ def _integrate_velocity_coherent_spherical_columns(
                     ip += 1
                     if ip >= nphi:
                         ip = 0
+
+            r_after = np.sqrt(x * x + y * y + z * z)
+            if (
+                ir < 0
+                or ir >= nr
+                or it < 0
+                or it >= nt
+                or r_after <= rmin
+                or r_after >= rmax
+            ):
+                break
 
         out[k, c] = column
 
@@ -830,13 +874,49 @@ def compute_velocity_coherent_columns_healpix(
     velocity_xyz: np.ndarray,
     a_line: np.ndarray,
     max_ray_steps: int = 200_000,
+    spherical_inner_boundary: str = "vacuum_cavity",
+    spherical_theta_boundary: str = "boundary_cell_to_rmax",
 ) -> np.ndarray:
     """Integrate direction-dependent velocity-coherent columns.
 
-    ``density_over_width`` is normally ``n_CO / a_CO``. The returned array has
-    shape ``(ncells, npix)`` and units ``cm^-2 / (cm s^-1)``.
+    Parameters
+    ----------
+    mesh : diskbridge.model.mesh.Mesh
+        Spherical or Cartesian mesh.
+    tracer : SphericalHealpixRayTracer or CartesianHealpixRayTracer
+        Ray tracer holding cell-edge arrays.
+    candidate_idx : ndarray, shape (Ncand, 3)
+        Native mesh indices of source cells.
+    cell_centers : ndarray, shape (Ncand, 3)
+        Cartesian cell-center coordinates in cm.
+    dirs : ndarray, shape (Npix, 3)
+        Ray direction vectors (normalized internally).
+    density_over_width : ndarray, shape (n0, n1, n2)
+        Coherent density per unit velocity width, normally ``n_CO / a_CO``.
+    velocity_xyz : ndarray, shape (n0, n1, n2, 3)
+        Cartesian gas velocities at cell centers in cm/s.
+    a_line : ndarray, shape (n0, n1, n2)
+        Line Doppler width parameter in cm/s.
+    max_ray_steps : int, optional
+        Maximum cell crossings per ray.
+    spherical_inner_boundary : {"stop", "vacuum_cavity"}, optional
+        For spherical meshes, stop rays at ``rmin`` or cross the unmodelled
+        central cavity with zero opacity and resume on the far side.
+    spherical_theta_boundary : {"vacuum", "boundary_cell_to_rmax"}, optional
+        For spherical meshes whose theta range does not cover the full sphere,
+        stop rays at the theta edge or extend the boundary-cell fields through
+        the uncovered angular region until the ray reaches ``rmax``.
+
+    Returns
+    -------
+    columns : ndarray, shape (Ncand, Npix)
+        Velocity-coherent columns in ``cm^-2 / (cm s^-1)``.
     """
 
+    inner_mode, theta_mode = _spherical_boundary_mode_codes(
+        spherical_inner_boundary,
+        spherical_theta_boundary,
+    )
     candidate_idx = np.ascontiguousarray(candidate_idx, dtype=np.int64)
     cell_centers = np.ascontiguousarray(cell_centers, dtype=np.float64)
     dirs = _unit_directions(dirs)
@@ -872,6 +952,8 @@ def compute_velocity_coherent_columns_healpix(
             np.ascontiguousarray(tracer.theta_edges, dtype=np.float64),
             phi_edges,
             int(max_ray_steps),
+            inner_mode,
+            theta_mode,
         )
         return np.ascontiguousarray(direction_major.T)
     else:

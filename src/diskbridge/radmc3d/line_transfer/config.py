@@ -10,20 +10,31 @@ H2OPRMode = Literal["fixed_3_to_1"]
 ColliderPolicy = Literal["gow17_lamda"]
 
 
-def _normalize_collider_name(name: str) -> str:
+_COLLIDER_ALIASES = {
+    "h": "h",
+    "h-atom": "h",
+    "e": "e",
+    "e-": "e",
+    "electron": "e",
+    "h+": "h+",
+    "hp": "h+",
+    "hplus": "h+",
+    "he": "he",
+    "h2": "h2",
+    "p-h2": "p-h2",
+    "ph2": "p-h2",
+    "para-h2": "p-h2",
+    "o-h2": "o-h2",
+    "oh2": "o-h2",
+    "ortho-h2": "o-h2",
+}
+
+
+def normalize_collider_name(name: str) -> str:
+    """Return the RADMC-3D collider label used by DiskBridge."""
+
     key = str(name).strip().lower().replace("_", "-")
-    aliases = {
-        "ph2": "p-h2",
-        "para-h2": "p-h2",
-        "oh2": "o-h2",
-        "ortho-h2": "o-h2",
-        "electron": "e",
-        "e-": "e",
-        "hp": "h+",
-        "hplus": "h+",
-        "h-atom": "h",
-    }
-    return aliases.get(key, key)
+    return _COLLIDER_ALIASES.get(key, key)
 
 
 @dataclass(frozen=True)
@@ -50,7 +61,7 @@ class SpeciesLineConfig:
             return
 
         expected = gow17_lamda_colliders(species)
-        requested = [_normalize_collider_name(c) for c in self.colliders]
+        requested = [normalize_collider_name(c) for c in self.colliders]
         if not requested:
             object.__setattr__(self, "colliders", expected)
             return
@@ -65,10 +76,20 @@ class SpeciesLineConfig:
 
 @dataclass(frozen=True)
 class NonLTELineTransferConfig:
-    """Minimal non-LTE line-transfer configuration for smoke runs."""
+    """Configuration for staged RADMC-3D non-LTE line-transfer runs.
+
+    Parameters
+    ----------
+    use_gow17_tgas : bool, optional
+        If True (default), stage and read GOW17 ``gas_temperature.binp`` with
+        ``tgas_eq_tdust = 0``.
+    tgas_eq_tdust : bool or None, optional
+        RADMC-3D ``tgas_eq_tdust`` toggle. Defaults to ``not use_gow17_tgas``;
+        setting a value equal to ``use_gow17_tgas`` raises ``ValueError``.
+    """
 
     use_gow17_tgas: bool = True
-    tgas_eq_tdust: bool = False
+    tgas_eq_tdust: bool | None = None
     require_gas_velocity: bool = True
     h2_opr_mode: H2OPRMode = "fixed_3_to_1"
     lines_nonlte_maxiter: int = 300
@@ -79,3 +100,19 @@ class NonLTELineTransferConfig:
     rto_style: int = 3
     line_tgas_min_K: float = 2.0
     line_tgas_max_K: float = 2999.0
+
+    def __post_init__(self) -> None:
+        """Keep ``use_gow17_tgas`` and ``tgas_eq_tdust`` mutually exclusive."""
+
+        use_gow17 = bool(self.use_gow17_tgas)
+        object.__setattr__(self, "use_gow17_tgas", use_gow17)
+        if self.tgas_eq_tdust is None:
+            object.__setattr__(self, "tgas_eq_tdust", not use_gow17)
+        else:
+            tgas_eq = bool(self.tgas_eq_tdust)
+            if tgas_eq == use_gow17:
+                raise ValueError(
+                    "NonLTELineTransferConfig: use_gow17_tgas and "
+                    "tgas_eq_tdust are mutually exclusive"
+                )
+            object.__setattr__(self, "tgas_eq_tdust", tgas_eq)

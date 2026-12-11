@@ -272,6 +272,8 @@ def _load_edges_3d(
     pedge = None
     redge = None
     tedge = None
+    redge_has_ghosts = False
+    tedge_has_ghosts = False
     
     if px.exists():
         try:
@@ -284,6 +286,7 @@ def _load_edges_3d(
     if py.exists():
         try:
             redge = np.loadtxt(py) * unit_dict['unit_length']
+            redge_has_ghosts = True
         except Exception:
             logger.warning(f"Failed reading {py}; will try used_rad.dat or variables")
     else:
@@ -292,6 +295,7 @@ def _load_edges_3d(
     if pz.exists():
         try:
             tedge = np.loadtxt(pz) * units('radian')
+            tedge_has_ghosts = True
         except Exception:
             logger.warning(f"Failed reading {pz}; will try building theta edges from NZ")
     else:
@@ -333,16 +337,24 @@ def _load_edges_3d(
         logger.error("Insufficient information to construct 3D mesh (need domain files or valid fallbacks)")
         raise FileNotFoundError("Cannot construct 3D mesh: missing domain edges and fallbacks")
 
-    nsec_raw = int(pedge.size - 1)
-    nrad_raw = int(redge.size - 1)
-    ncol_raw = int(tedge.size - 1)
-    
-    nsec = nsec_raw
-    nrad = nrad_raw - 6
-    ncol = ncol_raw - 6
-    
-    redge = redge[3:-3]
-    tedge = tedge[3:-3]
+    # FARGO3D domain_y.dat and domain_z.dat include 3 ghost cells on each end;
+    # fallback grids built from used_rad.dat or variables.par have no ghosts.
+    if redge_has_ghosts:
+        if redge.size <= 7:
+            raise ValueError(
+                f"domain_y.dat has {redge.size} edges; expected > 7 including ghost zones"
+            )
+        redge = redge[3:-3]
+    if tedge_has_ghosts:
+        if tedge.size <= 7:
+            raise ValueError(
+                f"domain_z.dat has {tedge.size} edges; expected > 7 including ghost zones"
+            )
+        tedge = tedge[3:-3]
+
+    nsec = int(pedge.size - 1)
+    nrad = int(redge.size - 1)
+    ncol = int(tedge.size - 1)
     pedge, phi_order = _canonicalize_phi_edges(pedge)
     
     return redge, pedge, tedge, nrad, nsec, ncol, phi_order
@@ -427,6 +439,7 @@ def _apply_frame_corrections(
     redge: Quantity,
     is_3d: bool,
     unit_dict: Dict[str, Quantity],
+    tedge: Optional[Quantity] = None,
 ) -> None:
     omegaframe = variables.get("OMEGAFRAME", 0.0)
     if omegaframe == 0.0 or gas_fields.get("vphi") is None:
@@ -435,22 +448,22 @@ def _apply_frame_corrections(
     logger.info(f"Applying corotating frame correction: OMEGAFRAME = {omegaframe}")
     
     vphi_data = gas_fields["vphi"].data
-    r_centers = 0.5 * (redge[:-1] + redge[1:])
-    r_centers = np.asarray(r_centers, dtype=float)
+    r_centers = 0.5 * (redge[:-1] + redge[1:]).to(unit_dict['unit_length']).magnitude
     vphi_mag = np.asarray(vphi_data.to(unit_dict['unit_velocity']).magnitude, dtype=float)
     
     if is_3d:
-        r_grid = r_centers[:, np.newaxis, np.newaxis]
+        if tedge is None:
+            raise ValueError("3D FARGO corotating frame correction requires theta edges")
+        theta_centers = 0.5 * (tedge[:-1] + tedge[1:]).to('radian').magnitude
+        # Cylindrical radius R_cyl = r * sin(theta) on the (r, phi, theta) grid.
+        r_cyl = (
+            r_centers[:, np.newaxis, np.newaxis]
+            * np.sin(theta_centers)[np.newaxis, np.newaxis, :]
+        )
     else:
-        r_grid = r_centers[:, np.newaxis]
+        r_cyl = r_centers[:, np.newaxis]
     
-    # Note: this branch is only exercised for simulations with OMEGAFRAME != 0.
-    # For 3D spherical outputs the inertial-frame correction should be checked
-    # against the hydro-code convention: an angular frame speed usually adds
-    # Omega_frame * R_cyl = Omega_frame * r * sin(theta), not Omega_frame * r.
-    # The current Leon tests have OMEGAFRAME=0, so this is not part of the
-    # external non-LTE channel-map issue being debugged there.
-    vphi_corrected_mag = vphi_mag + r_grid * omegaframe
+    vphi_corrected_mag = vphi_mag + r_cyl * omegaframe
     vphi_corrected = Quantity(vphi_corrected_mag, unit_dict['unit_velocity'])
     
     gas_fields["vphi"] = Field(
@@ -471,6 +484,7 @@ def _derive_temperature(
     is_3d: bool,
     unit_dict: Dict[str, Quantity],
     norm_units: str,
+    phi_order: np.ndarray,
 ) -> None:
     gasenergy_field = gas_fields.get("gasenergy")
     if gasenergy_field is None:
@@ -490,15 +504,14 @@ def _derive_temperature(
                     arr = arr.reshape(inferred_ncol, nrad, nsec)
                 else:
                     raise
-            arr = np.roll(arr, shift=int(nsec//2), axis=2)
+            arr = np.take(arr, phi_order, axis=2)
             arr = np.transpose(arr, (1, 2, 0))
             axes = ("r", "phi", "theta")
         else:
             nrad = gas_fields["surface_density"].data.shape[0]
             nsec = gas_fields["surface_density"].data.shape[1]
             arr = arr.reshape(nrad, nsec)
-            if (directory / "variables.par").exists():
-                arr = np.roll(arr, shift=int(nsec//2), axis=1)
+            arr = np.take(arr, phi_order, axis=1)
             axes = ("r", "phi")
         gasenergy_field = Field(
             data=Quantity(arr, 'dimensionless'),
@@ -630,6 +643,7 @@ def read_fargo_snapshot(directory: Path, file_n: int, file_units: str = "code") 
         redge, pedge, nrad, nsec, phi_order = _load_edges_2d(
             directory, variables, unit_dict
         )
+        tedge = None
         mesh = Mesh.polar(r=Axis(edges=redge), phi=Axis(edges=pedge))
         coord_system = "polar"
         ncol = 1
@@ -646,7 +660,14 @@ def read_fargo_snapshot(directory: Path, file_n: int, file_units: str = "code") 
         directory, file_n, dim_info.is_3d, nrad, nsec, ncol, unit_dict, phi_order
     )
     
-    _apply_frame_corrections(gas_fields, variables, redge, dim_info.is_3d, unit_dict)
+    _apply_frame_corrections(
+        gas_fields,
+        variables,
+        redge,
+        dim_info.is_3d,
+        unit_dict,
+        tedge=tedge,
+    )
     _derive_temperature(
         directory,
         file_n,
@@ -656,6 +677,7 @@ def read_fargo_snapshot(directory: Path, file_n: int, file_units: str = "code") 
         dim_info.is_3d,
         unit_dict,
         norm_units,
+        phi_order,
     )
     disk_parameters = _build_disk_parameters(variables, unit_dict, norm_units)
 

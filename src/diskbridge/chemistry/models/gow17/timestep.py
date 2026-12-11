@@ -106,6 +106,12 @@ class Gow17TimeStepper:
         self.userJac = bool(cfg["userJac"])
         self.verbose = bool(cfg["verbose"])
         self.fH2gr = float(cfg["fH2gr"])
+        self.fHplusgr = float(cfg["fHplusgr"])
+        self.fCplusgr = float(cfg["fCplusgr"])
+        self.fHeplusgr = float(cfg["fHeplusgr"])
+        self.fSplusgr = float(cfg["fSplusgr"])
+        self.fSiplusgr = float(cfg["fSiplusgr"])
+        self.fCplusCR = float(cfg["fCplusCR"])
 
         self.ion_rate_s = Quantity(cfg["ion_rate"]).to("1/s").magnitude
 
@@ -621,12 +627,12 @@ class Gow17TimeStepper:
             isDust_cooling=self.isDust_cooling,
             isCoolingCOThin=self.isCoolingCOThin,
             fH2gr=self.fH2gr,
-            fHplusgr=float(1.0),
-            fCplusgr=float(1.0),
-            fHeplusgr=float(1.0),
-            fSplusgr=float(1.0),
-            fSiplusgr=float(1.0),
-            fCplusCR=float(1.0),
+            fHplusgr=self.fHplusgr,
+            fCplusgr=self.fCplusgr,
+            fHeplusgr=self.fHeplusgr,
+            fSplusgr=self.fSplusgr,
+            fSiplusgr=self.fSiplusgr,
+            fCplusCR=self.fCplusCR,
             **self._co_phase_kw,
             userJac=self.userJac,
             verbose=self.verbose,
@@ -720,12 +726,12 @@ class Gow17TimeStepper:
                 isDust_cooling=self.isDust_cooling,
                 isCoolingCOThin=self.isCoolingCOThin,
                 fH2gr=self.fH2gr,
-                fHplusgr=float(1.0),
-                fCplusgr=float(1.0),
-                fHeplusgr=float(1.0),
-                fSplusgr=float(1.0),
-                fSiplusgr=float(1.0),
-                fCplusCR=float(1.0),
+                fHplusgr=self.fHplusgr,
+                fCplusgr=self.fCplusgr,
+                fHeplusgr=self.fHeplusgr,
+                fSplusgr=self.fSplusgr,
+                fSiplusgr=self.fSiplusgr,
+                fCplusCR=self.fCplusCR,
                 **self._co_phase_kw,
                 userJac=self.userJac,
                 verbose=self.verbose,
@@ -795,12 +801,12 @@ class Gow17TimeStepper:
             isDust_cooling=self.isDust_cooling,
             isCoolingCOThin=self.isCoolingCOThin,
             fH2gr=self.fH2gr,
-            fHplusgr=float(1.0),
-            fCplusgr=float(1.0),
-            fHeplusgr=float(1.0),
-            fSplusgr=float(1.0),
-            fSiplusgr=float(1.0),
-            fCplusCR=float(1.0),
+            fHplusgr=self.fHplusgr,
+            fCplusgr=self.fCplusgr,
+            fHeplusgr=self.fHeplusgr,
+            fSplusgr=self.fSplusgr,
+            fSiplusgr=self.fSiplusgr,
+            fCplusCR=self.fCplusCR,
             **self._co_phase_kw,
             userJac=self.userJac,
             verbose=self.verbose,

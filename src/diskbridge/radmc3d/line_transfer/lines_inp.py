@@ -2,34 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .config import SpeciesLineConfig
-
-
-_COLLIDER_ALIASES = {
-    "h": "h",
-    "h_atom": "h",
-    "e": "e",
-    "e-": "e",
-    "electron": "e",
-    "h+": "h+",
-    "hp": "h+",
-    "hplus": "h+",
-    "he": "he",
-    "h2": "h2",
-    "p-h2": "p-h2",
-    "ph2": "p-h2",
-    "para-h2": "p-h2",
-    "o-h2": "o-h2",
-    "oh2": "o-h2",
-    "ortho-h2": "o-h2",
-}
-
-
-def normalize_collider_name(name: str) -> str:
-    """Return the RADMC-3D collider label used by DiskBridge."""
-
-    key = str(name).strip().lower().replace("_", "-")
-    return _COLLIDER_ALIASES.get(key, key)
+from .config import SpeciesLineConfig, normalize_collider_name
 
 
 def lines_inp_content(species_config: SpeciesLineConfig) -> str:
