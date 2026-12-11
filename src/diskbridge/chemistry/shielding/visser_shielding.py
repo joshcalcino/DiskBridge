@@ -27,7 +27,6 @@ import urllib.request
 
 import numpy as np
 from numba import njit, prange
-from scipy.interpolate import RegularGridInterpolator
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_VISSER_DATA_DIR = PACKAGE_ROOT / "data" / "visser"
@@ -71,6 +70,61 @@ def _bilinear_log_theta(
     low = (1.0 - tx) * log_theta[i, j] + tx * log_theta[i + 1, j]
     high = (1.0 - tx) * log_theta[i, j + 1] + tx * log_theta[i + 1, j + 1]
     return (1.0 - ty) * low + ty * high
+
+
+@njit(cache=True, parallel=True)
+def _eval_log_theta_2d_kernel(
+    log_nco: np.ndarray,
+    log_nh2: np.ndarray,
+    log_nco_axis: np.ndarray,
+    log_nh2_axis: np.ndarray,
+    log_theta: np.ndarray,
+) -> np.ndarray:
+    """Evaluate one 2-D log-theta grid for flattened log10 column arrays."""
+    out = np.empty(log_nco.size, dtype=np.float64)
+    for idx in prange(log_nco.size):
+        theta = np.exp(
+            _bilinear_log_theta(
+                log_theta,
+                log_nco_axis,
+                log_nh2_axis,
+                log_nco[idx],
+                log_nh2[idx],
+            )
+        )
+        out[idx] = min(max(theta, 0.0), 1.0)
+    return out
+
+
+@njit(cache=True, parallel=True)
+def _theta_fixed_b_kernel(
+    nco: np.ndarray,
+    nh2: np.ndarray,
+    log_nco_axis: np.ndarray,
+    log_nh2_axis: np.ndarray,
+    log_theta: np.ndarray,
+) -> np.ndarray:
+    """Evaluate one fixed-b Visser table for flattened, unitless column arrays."""
+    out = np.empty(nco.size, dtype=np.float64)
+    for idx in prange(nco.size):
+        nco_i = nco[idx]
+        nh2_i = nh2[idx]
+        if nco_i < N_SHIELD_MIN and nh2_i < N_SHIELD_MIN:
+            out[idx] = 1.0
+            continue
+        log_nco = np.log10(max(nco_i, N_SHIELD_MIN))
+        log_nh2 = np.log10(max(nh2_i, N_SHIELD_MIN))
+        theta = np.exp(
+            _bilinear_log_theta(
+                log_theta,
+                log_nco_axis,
+                log_nh2_axis,
+                log_nco,
+                log_nh2,
+            )
+        )
+        out[idx] = min(max(theta, 0.0), 1.0)
+    return out
 
 
 @njit(cache=True, parallel=True)
@@ -189,37 +243,36 @@ class ShieldingGrid2D:
     logNco_grid: np.ndarray        # (nNco,)
     logNh2_grid: np.ndarray        # (nNh2,)
     theta_grid: np.ndarray         # (nNco, nNh2)
-    fill_value: Optional[float] = None
-    bounds_error: bool = False
 
     def __post_init__(self):
-        lgNco = np.asarray(self.logNco_grid, float)
-        lgNh2 = np.asarray(self.logNh2_grid, float)
-        th = np.asarray(self.theta_grid, float)
+        lgNco = np.ascontiguousarray(self.logNco_grid, dtype=np.float64)
+        lgNh2 = np.ascontiguousarray(self.logNh2_grid, dtype=np.float64)
+        th = np.asarray(self.theta_grid, dtype=np.float64)
 
+        if lgNco.size < 2 or lgNh2.size < 2:
+            raise ValueError("Visser shielding grid axes must each have at least two points.")
         if th.shape != (lgNco.size, lgNh2.size):
             raise ValueError("theta_grid shape mismatch with axis grids.")
 
         th = np.clip(th, 1.0e-300, 1.0)
-        log_th = np.log(th)
+        log_th = np.ascontiguousarray(np.log(th), dtype=np.float64)
 
-        interp = RegularGridInterpolator(
-            (lgNco, lgNh2),
-            log_th,
-            bounds_error=self.bounds_error,
-            fill_value=self.fill_value,
-        )
-        object.__setattr__(self, "_interp", interp)
+        object.__setattr__(self, "logNco_grid", lgNco)
+        object.__setattr__(self, "logNh2_grid", lgNh2)
         object.__setattr__(self, "_log_theta", log_th)
 
     def theta(self, logNco: ArrayLike, logNh2: ArrayLike) -> np.ndarray:
-        logNco = np.asarray(logNco, float)
-        logNh2 = np.asarray(logNh2, float)
-        a, b = np.broadcast_arrays(logNco, logNh2)
-        pts = np.stack([a.ravel(), b.ravel()], axis=-1)
-        out_log = self._interp(pts).reshape(a.shape)
-        out = np.exp(out_log)
-        return np.clip(out, 0.0, 1.0)
+        logNco_arr = np.asarray(logNco, dtype=np.float64)
+        logNh2_arr = np.asarray(logNh2, dtype=np.float64)
+        a, b = np.broadcast_arrays(logNco_arr, logNh2_arr)
+        out = _eval_log_theta_2d_kernel(
+            np.ascontiguousarray(a.reshape(-1), dtype=np.float64),
+            np.ascontiguousarray(b.reshape(-1), dtype=np.float64),
+            self.logNco_grid,
+            self.logNh2_grid,
+            self._log_theta,
+        )
+        return out.reshape(a.shape)
 
 
 class VisserShielding:
@@ -265,6 +318,8 @@ class VisserShielding:
             if auto_download:
                 ensure_visser_tables(self.data_dir)
 
+        self._header_cache: dict[str, tuple[float, float]] = {}
+
         if filename is None:
             filename = self._select_nearest_b_file(b_kms)
 
@@ -272,7 +327,7 @@ class VisserShielding:
         if not self.filepath.exists():
             raise FileNotFoundError(f"Shielding file not found: {self.filepath}")
 
-        self.b_kms = self._parse_co_b_from_file(self.filepath)
+        self.b_kms = self._header_for_file(self.filepath.name)[0]
         self._grids: Dict[str, ShieldingGrid2D] = self._parse_visser_file(self.filepath)
         self._grid_cache: Dict[str, Dict[str, ShieldingGrid2D]] = {
             self.filepath.name: self._grids
@@ -337,20 +392,18 @@ class VisserShielding:
                 f"Load another file for b={b_kms}."
             )
 
-        Nco = np.asarray(Nco, float)
-        Nh2 = np.asarray(Nh2, float)
-
-        Nco_b, Nh2_b = np.broadcast_arrays(Nco, Nh2)
-        out = np.ones_like(Nco_b, dtype=float)
-
-        unshielded = (Nco_b < N_SHIELD_MIN) & (Nh2_b < N_SHIELD_MIN)
-        need_interp = ~unshielded
-        if np.any(need_interp):
-            logNco = np.log10(np.maximum(Nco_b[need_interp], N_SHIELD_MIN))
-            logNh2 = np.log10(np.maximum(Nh2_b[need_interp], N_SHIELD_MIN))
-            out[need_interp] = self._grids[iso].theta(logNco, logNh2)
-
-        return np.clip(out, 0.0, 1.0)
+        Nco_arr = np.asarray(Nco, dtype=np.float64)
+        Nh2_arr = np.asarray(Nh2, dtype=np.float64)
+        Nco_b, Nh2_b = np.broadcast_arrays(Nco_arr, Nh2_arr)
+        grid = self._grids[iso]
+        out = _theta_fixed_b_kernel(
+            np.ascontiguousarray(Nco_b.reshape(-1), dtype=np.float64),
+            np.ascontiguousarray(Nh2_b.reshape(-1), dtype=np.float64),
+            grid.logNco_grid,
+            grid.logNh2_grid,
+            grid._log_theta,
+        )
+        return out.reshape(Nco_b.shape)
 
     def theta_interpolated_b(
         self,
@@ -411,26 +464,43 @@ class VisserShielding:
     # --------- filename helpers ----------
 
     @staticmethod
+    def _parse_header_b_tex(path: Path) -> tuple[float, float]:
+        """Parse CO Doppler width and excitation temperature from table header."""
+        b_val = np.nan
+        tex_val = np.nan
+        with path.open("r") as handle:
+            for line in handle:
+                if "b(CO,H2,H)" in line:
+                    m = re.search(r"=\s*([0-9.]+)", line)
+                    if m:
+                        b_val = float(m.group(1))
+                elif "Tex(CO,H2)" in line:
+                    m = re.search(r"=\s*([0-9.]+)", line)
+                    if m:
+                        tex_val = float(m.group(1))
+                elif line.strip() == "N(12CO)":
+                    break
+                if np.isfinite(b_val) and np.isfinite(tex_val):
+                    break
+        return b_val, tex_val
+
+    def _header_for_file(self, filename: str) -> tuple[float, float]:
+        if filename not in self._header_cache:
+            try:
+                self._header_cache[filename] = self._parse_header_b_tex(
+                    self.data_dir / filename
+                )
+            except Exception:
+                self._header_cache[filename] = (np.nan, np.nan)
+        return self._header_cache[filename]
+
+    @staticmethod
     def _parse_co_b_from_file(path: Path) -> float:
-        text = path.read_text()
-        for line in text.splitlines():
-            if "b(CO,H2,H)" in line:
-                m = re.search(r"=\s*([0-9.]+)", line)
-                if m:
-                    return float(m.group(1))
-                break
-        return np.nan
+        return VisserShielding._parse_header_b_tex(path)[0]
 
     @staticmethod
     def _parse_co_tex_from_file(path: Path) -> float:
-        text = path.read_text()
-        for line in text.splitlines():
-            if "Tex(CO,H2)" in line:
-                m = re.search(r"=\s*([0-9.]+)", line)
-                if m:
-                    return float(m.group(1))
-                break
-        return np.nan
+        return VisserShielding._parse_header_b_tex(path)[1]
 
     @staticmethod
     def _canonical_isotope_family_score(name: str) -> int:
@@ -445,17 +515,9 @@ class VisserShielding:
 
         candidates: list[tuple[float, float, int, str]] = []
         for fname in files:
-            path = self.data_dir / fname
-            try:
-                b_val = self._parse_co_b_from_file(path)
-            except Exception:
-                b_val = np.nan
+            b_val, tex_val = self._header_for_file(fname)
             if not np.isfinite(b_val):
                 continue
-            try:
-                tex_val = self._parse_co_tex_from_file(path)
-            except Exception:
-                tex_val = np.nan
             tex_score = abs(tex_val - 5.0) if np.isfinite(tex_val) else np.inf
             candidates.append(
                 (
@@ -485,11 +547,7 @@ class VisserShielding:
         for fname in self.available_files():
             if self._table_family(fname) != family:
                 continue
-            path = self.data_dir / fname
-            try:
-                b_val = self._parse_co_b_from_file(path)
-            except Exception:
-                b_val = np.nan
+            b_val, _ = self._header_for_file(fname)
             if np.isfinite(b_val):
                 pairs.append((float(b_val), fname))
         pairs.sort(key=lambda item: item[0])
@@ -560,31 +618,6 @@ class VisserShielding:
         )
         self._b_family_cache[isotop] = result
         return result
-
-    def _theta_from_file(
-        self,
-        filename: str,
-        isotop: str,
-        Nco: np.ndarray,
-        Nh2: np.ndarray,
-    ) -> np.ndarray:
-        grids = self._grids_for_file(filename)
-        if isotop not in grids:
-            raise KeyError(
-                f"Isotopologue {isotop} not in {filename}. "
-                f"Available: {list(grids)}"
-            )
-        Nco = np.asarray(Nco, float)
-        Nh2 = np.asarray(Nh2, float)
-        Nco_b, Nh2_b = np.broadcast_arrays(Nco, Nh2)
-        out = np.ones_like(Nco_b, dtype=float)
-        unshielded = (Nco_b < N_SHIELD_MIN) & (Nh2_b < N_SHIELD_MIN)
-        need_interp = ~unshielded
-        if np.any(need_interp):
-            logNco = np.log10(np.maximum(Nco_b[need_interp], N_SHIELD_MIN))
-            logNh2 = np.log10(np.maximum(Nh2_b[need_interp], N_SHIELD_MIN))
-            out[need_interp] = grids[isotop].theta(logNco, logNh2)
-        return np.clip(out, 0.0, 1.0)
 
     # --------- parser ----------
 

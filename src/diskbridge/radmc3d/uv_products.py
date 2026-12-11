@@ -283,17 +283,18 @@ def _loglinear_interp_strict(lam_sample, J_sample, lam_quad):
     return out
 
 
-def integrate_partitions_loglinear(
+def _integrate_partitions_loglinear_multi(
     freq_hz,
     lam_nm: np.ndarray,
     Jnu_flat,
     partitions: list[UVPartition],
     *,
-    weighting: str,
+    need_energy: bool,
+    need_photon: bool,
     nquad: int = UV_BAND_INTEGRATION_NQUAD,
     chunk_ncells: int | None = None,
-) -> np.ndarray:
-    """Integrate UV partitions using log-linear reconstructed J_nu."""
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Integrate energy and/or photon UV partitions in a single interpolation pass."""
     if hasattr(freq_hz, "to"):
         freq = np.asarray(freq_hz.to("Hz").magnitude, dtype=np.float64)
     else:
@@ -308,18 +309,27 @@ def integrate_partitions_loglinear(
     if J.ndim != 2 or J.shape[1] != lam.size:
         raise ValueError("Jnu_flat must have shape (ncells, nwav)")
 
-    weighting = str(weighting).lower()
-    if weighting not in {"energy", "photon"}:
-        raise ValueError("weighting must be 'energy' or 'photon'")
     nquad = int(nquad)
     if nquad < 2:
         raise ValueError("nquad must be at least 2")
 
+    ncells = int(J.shape[0])
+    if not need_energy and not need_photon:
+        return None, None
+
     order_lam = np.argsort(lam)
     lam_sample = lam[order_lam]
     J_sample = J[:, order_lam]
-    ncells = int(J.shape[0])
-    result = np.empty((len(partitions), ncells), dtype=np.float64)
+    energy_out = (
+        np.empty((len(partitions), ncells), dtype=np.float64)
+        if need_energy
+        else None
+    )
+    photon_out = (
+        np.empty((len(partitions), ncells), dtype=np.float64)
+        if need_photon
+        else None
+    )
 
     if chunk_ncells is None or int(chunk_ncells) <= 0 or int(chunk_ncells) >= ncells:
         chunks = [(0, ncells)]
@@ -344,16 +354,50 @@ def integrate_partitions_loglinear(
                 lam_quad,
             )
             J_sorted = J_quad[:, order_nu]
-            if weighting == "energy":
-                integrand = (4.0 * np.pi / C_CGS) * J_sorted
-            else:
-                integrand = 4.0 * np.pi * J_sorted / (H_CGS * nu_sorted[None, :])
-            result[ipart, start:stop] = np.trapezoid(
-                integrand,
-                nu_sorted,
-                axis=1,
-            )
-    return result
+            if energy_out is not None:
+                integrand_e = (4.0 * np.pi / C_CGS) * J_sorted
+                energy_out[ipart, start:stop] = np.trapezoid(
+                    integrand_e,
+                    nu_sorted,
+                    axis=1,
+                )
+            if photon_out is not None:
+                integrand_p = 4.0 * np.pi * J_sorted / (H_CGS * nu_sorted[None, :])
+                photon_out[ipart, start:stop] = np.trapezoid(
+                    integrand_p,
+                    nu_sorted,
+                    axis=1,
+                )
+    return energy_out, photon_out
+
+
+def integrate_partitions_loglinear(
+    freq_hz,
+    lam_nm: np.ndarray,
+    Jnu_flat,
+    partitions: list[UVPartition],
+    *,
+    weighting: str,
+    nquad: int = UV_BAND_INTEGRATION_NQUAD,
+    chunk_ncells: int | None = None,
+) -> np.ndarray:
+    """Integrate UV partitions using log-linear reconstructed J_nu."""
+    weighting = str(weighting).lower()
+    if weighting not in {"energy", "photon"}:
+        raise ValueError("weighting must be 'energy' or 'photon'")
+    energy_out, photon_out = _integrate_partitions_loglinear_multi(
+        freq_hz,
+        lam_nm,
+        Jnu_flat,
+        partitions,
+        need_energy=(weighting == "energy"),
+        need_photon=(weighting == "photon"),
+        nquad=nquad,
+        chunk_ncells=chunk_ncells,
+    )
+    out = energy_out if weighting == "energy" else photon_out
+    assert out is not None
+    return out
 
 
 def _interp_with_edges(
@@ -629,29 +673,36 @@ def compute_uv_products(
         freq = np.asarray(freq_hz, dtype=np.float64)
     lam_nm = C_CGS / freq * 1.0e7
     for spec in specs:
+        if spec.band.weight not in {"energy", "photon"}:
+            raise ValueError(f"Unsupported UV weighting: {spec.band.weight}")
         _validate_frequency_coverage(freq, spec.band.lam_min_nm, spec.band.lam_max_nm)
 
     partitions = make_uv_partitions(specs)
-    energy_parts = integrate_partitions_loglinear(
+    need_energy = any(spec.band.weight == "energy" for spec in specs)
+    has_pdes = any(spec.field_name == "G_CO_pdes" for spec in specs)
+    need_photon = has_pdes or any(spec.band.weight == "photon" for spec in specs)
+
+    energy_parts, photon_parts = _integrate_partitions_loglinear_multi(
         freq,
         lam_nm,
         Jnu_flat,
         partitions,
-        weighting="energy",
-        chunk_ncells=chunk_ncells,
-    )
-    photon_parts = integrate_partitions_loglinear(
-        freq,
-        lam_nm,
-        Jnu_flat,
-        partitions,
-        weighting="photon",
+        need_energy=need_energy,
+        need_photon=need_photon,
         chunk_ncells=chunk_ncells,
     )
 
     draine = load_draine_reference(isrf_path)
-    draine_energy = integrate_draine_partitions(draine, partitions, weighting="energy")
-    draine_photon = integrate_draine_partitions(draine, partitions, weighting="photon")
+    draine_energy = (
+        integrate_draine_partitions(draine, partitions, weighting="energy")
+        if need_energy
+        else None
+    )
+    draine_photon = (
+        integrate_draine_partitions(draine, partitions, weighting="photon")
+        if need_photon
+        else None
+    )
 
     products: dict[str, Quantity] = {}
     for spec in specs:
@@ -661,13 +712,13 @@ def compute_uv_products(
             spec.band.lam_max_nm,
         )
         if spec.band.weight == "energy":
+            assert energy_parts is not None and draine_energy is not None
             numerator = np.sum(energy_parts[idx, :], axis=0)
             reference = float(np.sum(draine_energy[idx]))
-        elif spec.band.weight == "photon":
+        else:
+            assert photon_parts is not None and draine_photon is not None
             numerator = np.sum(photon_parts[idx, :], axis=0)
             reference = float(np.sum(draine_photon[idx]))
-        else:
-            raise ValueError(f"Unsupported UV weighting: {spec.band.weight}")
         if reference <= 0.0:
             raise ValueError(f"Non-positive Draine reference for {spec.field_name}")
         products[spec.field_name] = Quantity(
@@ -675,7 +726,8 @@ def compute_uv_products(
             "dimensionless",
         )
 
-    if any(spec.field_name == "G_CO_pdes" for spec in specs):
+    if has_pdes:
+        assert photon_parts is not None
         pdes_spec = _spec_by_name("G_CO_pdes", specs)
         pdes_idx = _partition_indices_for_band(
             partitions,

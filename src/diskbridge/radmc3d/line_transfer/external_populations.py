@@ -769,13 +769,7 @@ def _build_tracer_and_geometry(
         )
     dirs = np.ascontiguousarray(tracer.dirs, dtype=np.float64)
     cell_idx = np.argwhere(cell_mask).astype(np.int64)
-    n_cell = cell_idx.shape[0]
-    cell_centers = np.zeros((n_cell, 3), dtype=np.float64)
-    for i in range(n_cell):
-        idx = cell_idx[i]
-        cell_centers[i, :] = tracer.cell_center_xyz(
-            int(idx[0]), int(idx[1]), int(idx[2])
-        )
+    cell_centers = tracer.cell_centers_xyz(cell_idx)
     return tracer, dirs, cell_idx, cell_centers
 
 
@@ -793,15 +787,15 @@ def _scatter_alpha0_to_full(
     n1: int,
     n2: int,
 ) -> np.ndarray:
-    """Scatter selected-cell alpha0 into the full ``(nlin, n0, n1, n2)`` grid."""
-    out = np.zeros((nlin, n0, n1, n2), dtype=np.float64)
+    """Scatter selected-cell alpha0 into the full ``(n0, n1, n2, nlin)`` grid."""
+    out = np.zeros((n0, n1, n2, nlin), dtype=np.float64)
     n_cell = cell_idx.shape[0]
     for c in prange(n_cell):
         i0 = cell_idx[c, 0]
         i1 = cell_idx[c, 1]
         i2 = cell_idx[c, 2]
         for m in range(nlin):
-            out[m, i0, i1, i2] = alpha0_cand[c, m]
+            out[i0, i1, i2, m] = alpha0_cand[c, m]
     return out
 
 

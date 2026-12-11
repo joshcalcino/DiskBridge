@@ -75,15 +75,8 @@ def compute_vertical_cd_cm2(mesh, nH_cm3: np.ndarray) -> np.ndarray:
     if len(shape) != 3:
         raise ValueError(f"nH_cm3 must be 3D, got shape={shape}")
 
-    nx, ny, nz = shape
-
-    cell_centers = np.zeros((nx * ny * nz, 3), dtype=np.float64)
-    flat = 0
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in range(nz):
-                cell_centers[flat, :] = tracer.cell_center_xyz(ix, iy, iz)
-                flat += 1
+    candidate_idx = np.argwhere(np.ones(shape, dtype=bool))
+    cell_centers = tracer.cell_centers_xyz(candidate_idx)
 
     dirs = np.asarray([[0.0, 0.0, 1.0]], dtype=np.float64)
 

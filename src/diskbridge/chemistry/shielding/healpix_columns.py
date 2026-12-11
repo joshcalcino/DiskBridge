@@ -24,7 +24,7 @@ Dependencies
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional, Sequence, Tuple
 import numpy as np
 
 from diskbridge._logging import logger
@@ -296,16 +296,12 @@ def _apply_stellar_product_weight_correction(
 def _starward_columns_for_chunk(
     tracer,
     cell_centers_chunk: np.ndarray,
-    fields: dict[str, np.ndarray],
+    field_names: Sequence[str],
+    fields_stack: np.ndarray,
     candidate_idx_chunk: np.ndarray,
     *,
     stop_radius_cm: float,
 ) -> dict[str, np.ndarray]:
-    names = list(fields)
-    fields_stack = np.ascontiguousarray(
-        np.stack([_as_f64(name, fields[name]) for name in names], axis=0),
-        dtype=np.float64,
-    )
     cols = integrate_starward_rays_multi(
         tracer,
         cell_centers_chunk,
@@ -313,8 +309,32 @@ def _starward_columns_for_chunk(
         candidate_idx=candidate_idx_chunk,
         stop_radius_cm=float(stop_radius_cm),
     )
-    return {name: cols[:, i] for i, name in enumerate(names)}
+    return {str(name): cols[:, i] for i, name in enumerate(field_names)}
 
+
+def _integrate_field_stack_to_dict(
+    tracer,
+    cell_centers: np.ndarray,
+    dirs: np.ndarray,
+    field_names: Sequence[str],
+    fields_stack: np.ndarray,
+) -> dict[str, np.ndarray]:
+    if not field_names:
+        return {}
+    n_candidates = int(cell_centers.shape[0])
+    npix = int(dirs.shape[0])
+    if n_candidates == 0:
+        return {
+            str(name): np.zeros((0, npix), dtype=np.float64)
+            for name in field_names
+        }
+    N_all = integrate_rays_multi(
+        tracer,
+        cell_centers,
+        dirs,
+        fields_stack,
+    )
+    return {str(name): N_all[:, :, j] for j, name in enumerate(field_names)}
 
 
 def _prepare_healpix_geometry(
@@ -336,13 +356,7 @@ def _prepare_healpix_geometry(
 
     dirs = _as_f64("dirs", tracer.dirs)
     candidate_idx = np.argwhere(candidate_mask)
-
-    n_candidates = int(candidate_idx.shape[0])
-    cell_centers = np.zeros((n_candidates, 3), dtype=np.float64)
-    for i in range(n_candidates):
-        idx = candidate_idx[i]
-        cell_centers[i, :] = tracer.cell_center_xyz(int(idx[0]), int(idx[1]), int(idx[2]))
-
+    cell_centers = tracer.cell_centers_xyz(candidate_idx)
     return tracer, dirs, candidate_idx, cell_centers
 
 
@@ -543,6 +557,32 @@ class SphericalHealpixRayTracer:
         z = r * np.cos(th)
         return float(x), float(y), float(z)
 
+    def cell_centers_xyz(self, candidate_idx: np.ndarray) -> np.ndarray:
+        """Return Cartesian ``(N, 3)`` cell centers in cm for an ``(N, 3)`` index array.
+
+        Parameters
+        ----------
+        candidate_idx : ndarray of int, shape (N, 3)
+            Spherical cell indices ``(ir, it, ip)``.
+
+        Returns
+        -------
+        centers : ndarray of float64, shape (N, 3)
+            Cartesian coordinates ``(x, y, z)`` in cm.
+        """
+        idx = np.asarray(candidate_idx, dtype=np.intp)
+        if idx.size == 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        r = self.r_centers[idx[:, 0]]
+        th = self.theta_centers[idx[:, 1]]
+        ph = self.phi_centers[idx[:, 2]]
+        st = np.sin(th)
+        out = np.empty((idx.shape[0], 3), dtype=np.float64)
+        out[:, 0] = r * st * np.cos(ph)
+        out[:, 1] = r * st * np.sin(ph)
+        out[:, 2] = r * np.cos(th)
+        return out
+
 
 # =============================================================================
 
@@ -607,6 +647,28 @@ class CartesianHealpixRayTracer:
         y = self.y_centers[iy]
         z = self.z_centers[iz]
         return float(x), float(y), float(z)
+
+    def cell_centers_xyz(self, candidate_idx: np.ndarray) -> np.ndarray:
+        """Return Cartesian ``(N, 3)`` cell centers in cm for an ``(N, 3)`` index array.
+
+        Parameters
+        ----------
+        candidate_idx : ndarray of int, shape (N, 3)
+            Cartesian cell indices ``(ix, iy, iz)``.
+
+        Returns
+        -------
+        centers : ndarray of float64, shape (N, 3)
+            Cartesian coordinates ``(x, y, z)`` in cm.
+        """
+        idx = np.asarray(candidate_idx, dtype=np.intp)
+        if idx.size == 0:
+            return np.zeros((0, 3), dtype=np.float64)
+        out = np.empty((idx.shape[0], 3), dtype=np.float64)
+        out[:, 0] = self.x_centers[idx[:, 0]]
+        out[:, 1] = self.y_centers[idx[:, 1]]
+        out[:, 2] = self.z_centers[idx[:, 2]]
+        return out
 
 
 def compute_column_rays_healpix(
@@ -676,29 +738,18 @@ def compute_column_rays_healpix(
         candidate_idx = np.asarray(candidate_idx)
         cell_centers = _as_f64("cell_centers", cell_centers)
 
-    out: dict[str, np.ndarray] = {}
     field_names = list(fields.keys())
+    if not field_names:
+        return candidate_idx, dirs, {}
     field_arrays = [_as_f64(str(name), field) for name, field in fields.items()]
-
-    if field_names:
-        fields_stack = np.ascontiguousarray(np.stack(field_arrays, axis=0), dtype=np.float64)
-        n_candidates = int(cell_centers.shape[0])
-        npix = int(dirs.shape[0])
-        n_fields = int(fields_stack.shape[0])
-
-        if n_candidates == 0:
-            N_all = np.zeros((0, npix, n_fields), dtype=np.float64)
-        else:
-            N_all = integrate_rays_multi(
-                tracer,
-                cell_centers,
-                dirs,
-                fields_stack,
-            )
-
-        for j, name in enumerate(field_names):
-            out[str(name)] = N_all[:, :, j]
-
+    fields_stack = np.ascontiguousarray(np.stack(field_arrays, axis=0), dtype=np.float64)
+    out = _integrate_field_stack_to_dict(
+        tracer,
+        cell_centers,
+        dirs,
+        field_names,
+        fields_stack,
+    )
     return candidate_idx, dirs, out
 
 
@@ -814,15 +865,17 @@ def compute_co_shielding_healpix(
         else None
     )
 
-    _candidate_idx, _dirs, cols = compute_column_rays_healpix(
-        mesh,
-        fields=fields,
-        nside=int(nside),
-        candidate_mask=candidate_mask_arr,
-        tracer=tracer,
-        dirs=dirs,
-        candidate_idx=candidate_idx,
-        cell_centers=cell_centers,
+    field_names = list(fields.keys())
+    fields_stack = np.ascontiguousarray(
+        np.stack([fields[name] for name in field_names], axis=0),
+        dtype=np.float64,
+    )
+    cols = _integrate_field_stack_to_dict(
+        tracer,
+        cell_centers,
+        dirs,
+        field_names,
+        fields_stack,
     )
 
     theta_co = np.ones_like(nH_cgs, dtype=np.float64)
@@ -846,7 +899,8 @@ def compute_co_shielding_healpix(
             star_cols = _starward_columns_for_chunk(
                 tracer,
                 cell_centers,
-                fields,
+                field_names,
+                fields_stack,
                 candidate_idx,
                 stop_radius_cm=float(stellar["star_inner_radius_cm"]),
             )
@@ -1085,6 +1139,16 @@ def compute_pdr_shielding_healpix(
         chi_eff_pdr = _multiply_3d_parallel(chi_arr, theta_pdr)
         return theta_h2, theta_co, theta_c, theta_pdr, chi_eff_pdr
 
+    # Stack full-grid fields once before chunking; the leading prefix is a
+    # contiguous zero-copy view of the shielding fields for starward rays.
+    field_names = list(fields.keys())
+    n_shield = len(shielding_field_names)
+    fields_stack = np.ascontiguousarray(
+        np.stack([fields[name] for name in field_names], axis=0),
+        dtype=np.float64,
+    )
+    star_fields_stack = fields_stack[:n_shield]
+
     for ichunk, start in enumerate(range(0, n_candidates, int(chunk_size)), start=1):
         end = min(start + int(chunk_size), n_candidates)
         candidate_idx_chunk = candidate_idx[start:end]
@@ -1097,15 +1161,12 @@ def compute_pdr_shielding_healpix(
                 end - start,
             )
 
-        _, _, cols = compute_column_rays_healpix(
-            mesh,
-            fields=fields,
-            nside=int(nside),
-            candidate_mask=None,
-            tracer=tracer,
-            dirs=dirs,
-            candidate_idx=candidate_idx_chunk,
-            cell_centers=cell_centers_chunk,
+        cols = _integrate_field_stack_to_dict(
+            tracer,
+            cell_centers_chunk,
+            dirs,
+            field_names,
+            fields_stack,
         )
 
         if ray_chunk_reducer is not None:
@@ -1118,7 +1179,8 @@ def compute_pdr_shielding_healpix(
             star_cols = _starward_columns_for_chunk(
                 tracer,
                 cell_centers_chunk,
-                {name: fields[name] for name in shielding_field_names},
+                shielding_field_names,
+                star_fields_stack,
                 candidate_idx_chunk,
                 stop_radius_cm=float(stellar["star_inner_radius_cm"]),
             )

@@ -21,9 +21,9 @@ from numba import njit, prange
 
 from diskbridge._logging import logger
 from diskbridge.chemistry.shielding.healpix_utils import (
-    _t_to_phi_boundary,
+    _t_to_phi_boundary_from_trig,
     _t_to_radius_boundary,
-    _t_to_theta_boundary,
+    _t_to_theta_boundary_from_cos,
 )
 
 
@@ -127,12 +127,28 @@ def _beta_of_tau(tau: float) -> float:
     return (1.0 - np.exp(-tau)) / tau
 
 
+@njit(cache=True, inline="always")
+def _doppler_overlap(dv: float, a_line: float) -> float:
+    """Gaussian line-profile overlap for projected velocity offset ``dv``."""
+    if a_line <= 0.0:
+        return 0.0
+    if dv == 0.0:
+        return 1.0
+    arg = dv / a_line
+    arg_sq = arg * arg
+    if arg_sq > 745.1332191019412:
+        # exp(-arg_sq) rounds to zero in float64 beyond this point, so avoid
+        # an expensive libm call without introducing a physical cutoff.
+        return 0.0
+    return np.exp(-arg_sq)
+
+
 @njit(parallel=True, cache=True, fastmath=False)
 def _integrate_velocity_coherent_cartesian(
     candidate_idx: np.ndarray,        # (Ncand, 3) int64 (ix, iy, iz)
     cell_centers: np.ndarray,         # (Ncand, 3) f64
     dirs: np.ndarray,                 # (Npix, 3) f64
-    alpha0_stack: np.ndarray,         # (nlin, nx, ny, nz) f64, cm^-1
+    alpha0_stack: np.ndarray,         # (nx, ny, nz, nlin) f64, cm^-1
     velocity_xyz: np.ndarray,         # (nx, ny, nz, 3) f64, cm/s
     a_line: np.ndarray,               # (nx, ny, nz) f64, cm/s
     x_edges: np.ndarray,
@@ -145,10 +161,10 @@ def _integrate_velocity_coherent_cartesian(
 
     n_cand = candidate_idx.shape[0]
     n_dirs = dirs.shape[0]
-    nlin = alpha0_stack.shape[0]
-    nx = alpha0_stack.shape[1]
-    ny = alpha0_stack.shape[2]
-    nz = alpha0_stack.shape[3]
+    nx = alpha0_stack.shape[0]
+    ny = alpha0_stack.shape[1]
+    nz = alpha0_stack.shape[2]
+    nlin = alpha0_stack.shape[3]
 
     n_reduced = n_dirs if reduction == 0 else 1
     out = np.zeros((n_cand, n_reduced, nlin), dtype=np.float64)
@@ -283,24 +299,11 @@ def _integrate_velocity_coherent_cartesian(
                     + (velocity_xyz[ix, iy, iz, 1] - v0y) * uy
                     + (velocity_xyz[ix, iy, iz, 2] - v0z) * uz
                 )
-                aL = a_line[ix, iy, iz]
-                if aL <= 0.0:
-                    overlap = 0.0
-                elif dv == 0.0:
-                    overlap = 1.0
-                else:
-                    arg = dv / aL
-                    arg_sq = arg * arg
-                    if arg_sq > 745.1332191019412:
-                        # exp(-arg_sq) rounds to zero in float64 beyond this
-                        # point, so avoid an expensive libm call without
-                        # introducing a physical overlap cutoff.
-                        overlap = 0.0
-                    else:
-                        overlap = np.exp(-arg_sq)
-
-                for m in range(nlin):
-                    tau[m] += alpha0_stack[m, ix, iy, iz] * overlap * ds
+                overlap = _doppler_overlap(dv, a_line[ix, iy, iz])
+                if overlap > 0.0:
+                    weight = overlap * ds
+                    for m in range(nlin):
+                        tau[m] += alpha0_stack[ix, iy, iz, m] * weight
 
                 t_curr = t_next
                 if hit_x:
@@ -338,12 +341,15 @@ def _integrate_velocity_coherent_spherical(
     candidate_idx: np.ndarray,        # (Ncand, 3) int64 (ir, it, ip)
     cell_centers: np.ndarray,         # (Ncand, 3) f64
     dirs: np.ndarray,                 # (Npix, 3) f64
-    alpha0_stack: np.ndarray,         # (nlin, nr, nt, nphi) f64, cm^-1
+    alpha0_stack: np.ndarray,         # (nr, nt, nphi, nlin) f64, cm^-1
     velocity_xyz: np.ndarray,         # (nr, nt, nphi, 3) f64, cm/s
     a_line: np.ndarray,               # (nr, nt, nphi) f64, cm/s
     r_edges: np.ndarray,
     theta_edges: np.ndarray,
     phi_edges: np.ndarray,
+    cos_theta_edges: np.ndarray,
+    cos_phi_edges: np.ndarray,
+    sin_phi_edges: np.ndarray,
     max_ray_steps: int,
     reduction: int,
     inner_boundary_mode: int,
@@ -353,10 +359,10 @@ def _integrate_velocity_coherent_spherical(
 
     n_cand = candidate_idx.shape[0]
     n_dirs = dirs.shape[0]
-    nlin = alpha0_stack.shape[0]
-    nr = alpha0_stack.shape[1]
-    nt = alpha0_stack.shape[2]
-    nphi = alpha0_stack.shape[3]
+    nr = alpha0_stack.shape[0]
+    nt = alpha0_stack.shape[1]
+    nphi = alpha0_stack.shape[2]
+    nlin = alpha0_stack.shape[3]
 
     n_reduced = n_dirs if reduction == 0 else 1
     out = np.zeros((n_cand, n_reduced, nlin), dtype=np.float64)
@@ -444,8 +450,9 @@ def _integrate_velocity_coherent_spherical(
                     theta_boundary_mode == _THETA_BOUNDARY_VACUUM
                     and has_lower_theta_exterior
                 ):
-                    th_lo = theta_edges[it]
-                    t_th_lo = _t_to_theta_boundary(x, y, z, ux, uy, uz, th_lo)
+                    t_th_lo = _t_to_theta_boundary_from_cos(
+                        x, y, z, ux, uy, uz, cos_theta_edges[it]
+                    )
                     if t_th_lo < t_min:
                         t_min = t_th_lo
                         hit_dim = 1
@@ -454,20 +461,23 @@ def _integrate_velocity_coherent_spherical(
                     theta_boundary_mode == _THETA_BOUNDARY_VACUUM
                     and has_upper_theta_exterior
                 ):
-                    th_hi = theta_edges[it + 1]
-                    t_th_hi = _t_to_theta_boundary(x, y, z, ux, uy, uz, th_hi)
+                    t_th_hi = _t_to_theta_boundary_from_cos(
+                        x, y, z, ux, uy, uz, cos_theta_edges[it + 1]
+                    )
                     if t_th_hi < t_min:
                         t_min = t_th_hi
                         hit_dim = 1
                         hit_side = 1
-                phi_lo = phi_edges[ip]
-                t_phi_lo = _t_to_phi_boundary(x, y, ux, uy, phi_lo)
+                t_phi_lo = _t_to_phi_boundary_from_trig(
+                    x, y, ux, uy, cos_phi_edges[ip], sin_phi_edges[ip]
+                )
                 if t_phi_lo < t_min:
                     t_min = t_phi_lo
                     hit_dim = 2
                     hit_side = 0
-                phi_hi = phi_edges[ip + 1]
-                t_phi_hi = _t_to_phi_boundary(x, y, ux, uy, phi_hi)
+                t_phi_hi = _t_to_phi_boundary_from_trig(
+                    x, y, ux, uy, cos_phi_edges[ip + 1], sin_phi_edges[ip + 1]
+                )
                 if t_phi_hi < t_min:
                     t_min = t_phi_hi
                     hit_dim = 2
@@ -483,22 +493,11 @@ def _integrate_velocity_coherent_spherical(
                     + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
                     + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
                 )
-                aL = a_line[ir, it, ip]
-                if aL <= 0.0:
-                    overlap = 0.0
-                elif dv == 0.0:
-                    overlap = 1.0
-                else:
-                    arg = dv / aL
-                    arg_sq = arg * arg
-                    if arg_sq > 745.1332191019412:
-                        # This is the float64 underflow limit, not a physical
-                        # truncation of the Gaussian profile.
-                        overlap = 0.0
-                    else:
-                        overlap = np.exp(-arg_sq)
-                for m in range(nlin):
-                    tau[m] += alpha0_stack[m, ir, it, ip] * overlap * ds
+                overlap = _doppler_overlap(dv, a_line[ir, it, ip])
+                if overlap > 0.0:
+                    weight = overlap * ds
+                    for m in range(nlin):
+                        tau[m] += alpha0_stack[ir, it, ip, m] * weight
 
                 x += ux * t_min
                 y += uy * t_min
@@ -587,6 +586,9 @@ def _integrate_velocity_coherent_spherical_columns(
     r_edges: np.ndarray,
     theta_edges: np.ndarray,
     phi_edges: np.ndarray,
+    cos_theta_edges: np.ndarray,
+    cos_phi_edges: np.ndarray,
+    sin_phi_edges: np.ndarray,
     max_ray_steps: int,
     inner_boundary_mode: int,
     theta_boundary_mode: int,
@@ -666,8 +668,8 @@ def _integrate_velocity_coherent_spherical_columns(
                 theta_boundary_mode == _THETA_BOUNDARY_VACUUM
                 and has_lower_theta_exterior
             ):
-                value = _t_to_theta_boundary(
-                    x, y, z, ux, uy, uz, theta_edges[it]
+                value = _t_to_theta_boundary_from_cos(
+                    x, y, z, ux, uy, uz, cos_theta_edges[it]
                 )
                 if value < t_min:
                     t_min = value
@@ -677,20 +679,24 @@ def _integrate_velocity_coherent_spherical_columns(
                 theta_boundary_mode == _THETA_BOUNDARY_VACUUM
                 and has_upper_theta_exterior
             ):
-                value = _t_to_theta_boundary(
-                    x, y, z, ux, uy, uz, theta_edges[it + 1]
+                value = _t_to_theta_boundary_from_cos(
+                    x, y, z, ux, uy, uz, cos_theta_edges[it + 1]
                 )
                 if value < t_min:
                     t_min = value
                     hit_dim = 1
                     hit_side = 1
 
-            value = _t_to_phi_boundary(x, y, ux, uy, phi_edges[ip])
+            value = _t_to_phi_boundary_from_trig(
+                x, y, ux, uy, cos_phi_edges[ip], sin_phi_edges[ip]
+            )
             if value < t_min:
                 t_min = value
                 hit_dim = 2
                 hit_side = 0
-            value = _t_to_phi_boundary(x, y, ux, uy, phi_edges[ip + 1])
+            value = _t_to_phi_boundary_from_trig(
+                x, y, ux, uy, cos_phi_edges[ip + 1], sin_phi_edges[ip + 1]
+            )
             if value < t_min:
                 t_min = value
                 hit_dim = 2
@@ -704,19 +710,9 @@ def _integrate_velocity_coherent_spherical_columns(
                 + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
                 + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
             )
-            aL = a_line[ir, it, ip]
-            if aL <= 0.0:
-                overlap = 0.0
-            elif dv == 0.0:
-                overlap = 1.0
-            else:
-                arg = dv / aL
-                arg_sq = arg * arg
-                if arg_sq > 745.1332191019412:
-                    overlap = 0.0
-                else:
-                    overlap = np.exp(-arg_sq)
-            column += field[ir, it, ip] * overlap * t_min
+            overlap = _doppler_overlap(dv, a_line[ir, it, ip])
+            if overlap > 0.0:
+                column += field[ir, it, ip] * (overlap * t_min)
 
             x += ux * t_min
             y += uy * t_min
@@ -782,64 +778,24 @@ def _integrate_velocity_coherent_spherical_columns(
     return out
 
 
-def _compute_beta_cartesian_with_diagnostics(
-    candidate_idx,
-    cell_centers,
-    dirs,
-    alpha0_stack,
-    velocity_xyz,
-    a_line,
-    x_edges,
-    y_edges,
-    z_edges,
-    max_ray_steps,
-) -> tuple[np.ndarray, int]:
-    out, hits = _integrate_velocity_coherent_cartesian(
-        candidate_idx,
-        cell_centers,
-        _unit_directions(dirs),
-        alpha0_stack,
-        velocity_xyz,
-        a_line,
-        x_edges,
-        y_edges,
-        z_edges,
-        max_ray_steps,
-        1,
-    )
-    return out[:, 0, :], int(np.sum(hits))
-
-
-def _compute_beta_spherical_with_diagnostics(
-    candidate_idx,
-    cell_centers,
-    dirs,
-    alpha0_stack,
-    velocity_xyz,
-    a_line,
-    r_edges,
-    theta_edges,
-    phi_edges,
-    max_ray_steps,
-    inner_boundary_mode,
-    theta_boundary_mode,
-) -> tuple[np.ndarray, int]:
-    out, hits = _integrate_velocity_coherent_spherical(
-        candidate_idx,
-        cell_centers,
-        _unit_directions(dirs),
-        alpha0_stack,
-        velocity_xyz,
-        a_line,
+def _spherical_edge_tables(
+    tracer,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return contiguous spherical edge and precomputed trig arrays."""
+    r_edges = np.ascontiguousarray(tracer.r_edges, dtype=np.float64)
+    theta_edges = np.ascontiguousarray(tracer.theta_edges, dtype=np.float64)
+    phi_edges = np.ascontiguousarray(tracer.phi_edges, dtype=np.float64)
+    cos_theta_edges = np.ascontiguousarray(np.cos(theta_edges), dtype=np.float64)
+    cos_phi_edges = np.ascontiguousarray(np.cos(phi_edges), dtype=np.float64)
+    sin_phi_edges = np.ascontiguousarray(np.sin(phi_edges), dtype=np.float64)
+    return (
         r_edges,
         theta_edges,
         phi_edges,
-        max_ray_steps,
-        1,
-        inner_boundary_mode,
-        theta_boundary_mode,
+        cos_theta_edges,
+        cos_phi_edges,
+        sin_phi_edges,
     )
-    return out[:, 0, :], int(np.sum(hits))
 
 
 def _warn_ray_step_limit(
@@ -920,9 +876,7 @@ def compute_velocity_coherent_columns_healpix(
     candidate_idx = np.ascontiguousarray(candidate_idx, dtype=np.int64)
     cell_centers = np.ascontiguousarray(cell_centers, dtype=np.float64)
     dirs = _unit_directions(dirs)
-    field_stack = np.ascontiguousarray(
-        np.asarray(density_over_width, dtype=np.float64)[None, ...]
-    )
+    field = np.ascontiguousarray(density_over_width, dtype=np.float64)
     velocity_xyz = np.ascontiguousarray(velocity_xyz, dtype=np.float64)
     a_line = np.ascontiguousarray(a_line, dtype=np.float64)
     if mesh.coord_system == "cartesian":
@@ -930,7 +884,7 @@ def compute_velocity_coherent_columns_healpix(
             candidate_idx,
             cell_centers,
             dirs,
-            field_stack,
+            np.ascontiguousarray(field[..., None], dtype=np.float64),
             velocity_xyz,
             a_line,
             np.ascontiguousarray(tracer.x_edges, dtype=np.float64),
@@ -940,17 +894,27 @@ def compute_velocity_coherent_columns_healpix(
             0,
         )
     elif mesh.coord_system == "spherical":
-        phi_edges = np.ascontiguousarray(tracer.phi_edges, dtype=np.float64)
+        (
+            r_edges,
+            theta_edges,
+            phi_edges,
+            cos_theta_edges,
+            cos_phi_edges,
+            sin_phi_edges,
+        ) = _spherical_edge_tables(tracer)
         direction_major = _integrate_velocity_coherent_spherical_columns(
             candidate_idx,
             cell_centers,
             dirs,
-            field_stack[0],
+            field,
             velocity_xyz,
             a_line,
-            np.ascontiguousarray(tracer.r_edges, dtype=np.float64),
-            np.ascontiguousarray(tracer.theta_edges, dtype=np.float64),
+            r_edges,
+            theta_edges,
             phi_edges,
+            cos_theta_edges,
+            cos_phi_edges,
+            sin_phi_edges,
             int(max_ray_steps),
             inner_mode,
             theta_mode,
@@ -988,8 +952,9 @@ def compute_escape_probabilities_healpix(
     candidate_idx : ndarray, shape (Ncand, 3)
     cell_centers : ndarray, shape (Ncand, 3)
     dirs : ndarray, shape (Npix, 3)
-    alpha0_stack : ndarray, shape (nlin, n0, n1, n2)
-        Line-center opacities in cm^-1, in native mesh order.
+    alpha0_stack : ndarray, shape (n0, n1, n2, nlin)
+        Line-center opacities in cm^-1, in native mesh order with lines along
+        the trailing axis.
     velocity_xyz : ndarray, shape (n0, n1, n2, 3)
         Cartesian gas velocities at cell centers, cm/s, native mesh order.
     a_line : ndarray, shape (n0, n1, n2)
@@ -1016,8 +981,13 @@ def compute_escape_probabilities_healpix(
     alpha0_stack = np.ascontiguousarray(alpha0_stack, dtype=np.float64)
     velocity_xyz = np.ascontiguousarray(velocity_xyz, dtype=np.float64)
     a_line = np.ascontiguousarray(a_line, dtype=np.float64)
+    if alpha0_stack.ndim != 4 or alpha0_stack.shape[:3] != a_line.shape:
+        raise ValueError(
+            "alpha0_stack must have shape (n0, n1, n2, nlin) matching a_line "
+            f"shape {a_line.shape}; got {alpha0_stack.shape}"
+        )
     n_cand = candidate_idx.shape[0]
-    nlin = alpha0_stack.shape[0]
+    nlin = alpha0_stack.shape[3]
     if n_cand == 0:
         return np.zeros((0, nlin), dtype=np.float64)
 
@@ -1025,11 +995,24 @@ def compute_escape_probabilities_healpix(
         spherical_inner_boundary,
         spherical_theta_boundary,
     )
+    if mesh.coord_system == "cartesian":
+        geometry_tables = (
+            np.ascontiguousarray(tracer.x_edges, dtype=np.float64),
+            np.ascontiguousarray(tracer.y_edges, dtype=np.float64),
+            np.ascontiguousarray(tracer.z_edges, dtype=np.float64),
+        )
+    elif mesh.coord_system == "spherical":
+        geometry_tables = _spherical_edge_tables(tracer)
+    else:
+        raise ValueError(
+            "HEALPix escape kernel requires spherical or cartesian mesh, "
+            f"got {mesh.coord_system!r}"
+        )
 
     if chunk_size is None or chunk_size >= n_cand:
         beta, step_limit_hits = _dispatch_compute_beta(
-            mesh=mesh,
-            tracer=tracer,
+            coord_system=mesh.coord_system,
+            geometry_tables=geometry_tables,
             candidate_idx=candidate_idx,
             cell_centers=cell_centers,
             dirs=dirs,
@@ -1060,8 +1043,8 @@ def compute_escape_probabilities_healpix(
             n_cand,
         )
         beta_chunk, chunk_step_limit_hits = _dispatch_compute_beta(
-            mesh=mesh,
-            tracer=tracer,
+            coord_system=mesh.coord_system,
+            geometry_tables=geometry_tables,
             candidate_idx=candidate_idx[start:end],
             cell_centers=cell_centers[start:end],
             dirs=dirs,
@@ -1092,50 +1075,61 @@ def compute_escape_probabilities_healpix(
 
 def _dispatch_compute_beta(
     *,
-    mesh,
-    tracer,
-    candidate_idx,
-    cell_centers,
-    dirs,
-    alpha0_stack,
-    velocity_xyz,
-    a_line,
-    max_ray_steps,
-    inner_boundary_mode,
-    theta_boundary_mode,
-):
-    if mesh.coord_system == "cartesian":
-        return _compute_beta_cartesian_with_diagnostics(
+    coord_system: str,
+    geometry_tables: tuple[np.ndarray, ...],
+    candidate_idx: np.ndarray,
+    cell_centers: np.ndarray,
+    dirs: np.ndarray,
+    alpha0_stack: np.ndarray,
+    velocity_xyz: np.ndarray,
+    a_line: np.ndarray,
+    max_ray_steps: int,
+    inner_boundary_mode: int,
+    theta_boundary_mode: int,
+) -> tuple[np.ndarray, int]:
+    if coord_system == "cartesian":
+        x_edges, y_edges, z_edges = geometry_tables
+        out, hits = _integrate_velocity_coherent_cartesian(
             candidate_idx,
             cell_centers,
             dirs,
             alpha0_stack,
             velocity_xyz,
             a_line,
-            np.ascontiguousarray(tracer.x_edges, dtype=np.float64),
-            np.ascontiguousarray(tracer.y_edges, dtype=np.float64),
-            np.ascontiguousarray(tracer.z_edges, dtype=np.float64),
+            x_edges,
+            y_edges,
+            z_edges,
             max_ray_steps,
+            1,
         )
-    if mesh.coord_system == "spherical":
-        return _compute_beta_spherical_with_diagnostics(
-            candidate_idx,
-            cell_centers,
-            dirs,
-            alpha0_stack,
-            velocity_xyz,
-            a_line,
-            np.ascontiguousarray(tracer.r_edges, dtype=np.float64),
-            np.ascontiguousarray(tracer.theta_edges, dtype=np.float64),
-            np.ascontiguousarray(tracer.phi_edges, dtype=np.float64),
-            max_ray_steps,
-            inner_boundary_mode,
-            theta_boundary_mode,
-        )
-    raise ValueError(
-        "HEALPix escape kernel requires spherical or cartesian mesh, "
-        f"got {mesh.coord_system!r}"
+        return out[:, 0, :], int(np.sum(hits))
+    (
+        r_edges,
+        theta_edges,
+        phi_edges,
+        cos_theta_edges,
+        cos_phi_edges,
+        sin_phi_edges,
+    ) = geometry_tables
+    out, hits = _integrate_velocity_coherent_spherical(
+        candidate_idx,
+        cell_centers,
+        dirs,
+        alpha0_stack,
+        velocity_xyz,
+        a_line,
+        r_edges,
+        theta_edges,
+        phi_edges,
+        cos_theta_edges,
+        cos_phi_edges,
+        sin_phi_edges,
+        max_ray_steps,
+        1,
+        inner_boundary_mode,
+        theta_boundary_mode,
     )
+    return out[:, 0, :], int(np.sum(hits))
 
 
 __all__ = [
