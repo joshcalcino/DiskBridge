@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional, get_type_hints
-from dataclasses import fields
+from typing import Dict, List, Optional
 import os
 import shutil
 import subprocess
@@ -10,12 +9,7 @@ import subprocess
 from diskbridge._logging import logger
 from diskbridge._units import Quantity
 from diskbridge.radmc3d.dustkappa_reader import read_dust_opacity_paths
-from diskbridge._params import (
-    Params,
-    DEFAULT_PARAMS_FILE,
-    _parse_param_file,
-    _parse_value,
-)
+from diskbridge._params import Params
 
 
 def _extract_radmc_errors(log_path: Path) -> str:
@@ -37,8 +31,6 @@ def create_symlinks_for_file_map(
     file_map: Dict[Path, List[str]],
     active_symlinks: List[Path],
 ) -> None:
-    import os
-
     for source_dir, file_patterns in file_map.items():
         if not source_dir.exists():
             continue
@@ -210,25 +202,41 @@ def cleanup_symlink_paths(active_symlinks: List[Path]) -> None:
     logger.info(f"Cleaned up {removed_count} symlinks")
 
 
-def _read_params_snapshot(params_path: Path) -> Params:
-    values = _parse_param_file(DEFAULT_PARAMS_FILE)
-    user_vals = _parse_param_file(params_path)
-    values.update(user_vals)
+def parse_radmc3d_inp(path: str | Path) -> dict[str, str]:
+    """Parse ``key = value`` entries from a RADMC-3D control file."""
+    settings: dict[str, str] = {}
+    for raw in Path(path).read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        settings[key.strip()] = value.strip()
+    return settings
 
-    type_hints = get_type_hints(Params)
-    kwargs = {}
-    for field in fields(Params):
-        key = field.name
-        if key not in values:
-            raise KeyError(
-                f"Missing required parameter '{key}' in params.txt (no default provided)."
-            )
-        raw = values[key]
-        field_type = type_hints[key]
-        parsed = _parse_value(raw, field_type, param_name=key)
-        kwargs[key] = parsed
 
-    return Params(**kwargs)
+def update_key_value_file(path: str | Path, settings: dict[str, str]) -> Path:
+    """Update or append RADMC-style ``key = value`` settings in place."""
+    path = Path(path)
+    lines = path.read_text().splitlines() if path.exists() else []
+    seen: set[str] = set()
+    updated: list[str] = []
+    for raw in lines:
+        stripped = raw.strip()
+        if "=" not in stripped or stripped.startswith("#"):
+            updated.append(raw)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in settings:
+            updated.append(f"{key} = {settings[key]}")
+            seen.add(key)
+        else:
+            updated.append(raw)
+    for key, value in settings.items():
+        if key not in seen:
+            updated.append(f"{key} = {value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(updated) + "\n")
+    return path
 
 
 def _normalize_param_value(val):

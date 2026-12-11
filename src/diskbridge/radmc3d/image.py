@@ -17,11 +17,13 @@ import datetime
 from astropy.io import fits
 from diskbridge._logging import logger
 from diskbridge._units import Quantity
-from .utils import _extract_radmc_errors, create_radmc3d_symlinks, cleanup_symlink_paths, run_radmc3d_and_log
-from .run import ensure_temperature_symlink
+from .utils import _extract_radmc_errors, parse_radmc3d_inp, update_key_value_file
+from .run import SymlinkContext, ensure_temperature_symlink, run_radmc3d
 from .colliders import gow17_lamda_colliders, install_validated_molecule_file
-from .line_transfer.validation import ensure_gas_temperature_for_nonlte, parse_radmc3d_inp
-from .line_transfer.external_validation import validate_external_population_run
+from .line_transfer.validation import (
+    ensure_gas_temperature_for_nonlte,
+    validate_external_population_run,
+)
 from diskbridge.model.microturbulence import MICROTURBULENCE_FIELD, ensure_microturbulence_field
 import diskbridge
 from .molecule import RadMolecule
@@ -178,10 +180,7 @@ class RadImage:
         # Subdirectory paths for organized file storage (matching RadModel/RadWriter)
         self.inputs_dir = self.model_dir / 'radmc3d_inputs'
         self.outputs_dir = self.model_dir / 'radmc3d_outputs'
-        
-        # Track active symlinks for cleanup
-        self._active_symlinks: list[Path] = []
-        
+
         # Image data
         self.image: Optional[np.ndarray] = None
         self.imageJyppix: Optional[np.ndarray] = None
@@ -202,73 +201,13 @@ class RadImage:
         self.multi_angle_images: list[np.ndarray] = []
         self.viewing_angles: list[tuple[float, float, float]] = []  # (incl, PA, phi)
     
-    def create_symlinks(self) -> None:
-        """Create symlinks to organized input files in the model directory.
-        
-        RADMC-3D expects input files in the directory where it runs. This method
-        creates symlinks from the model directory to the organized subdirectories.
-        """
-        # All input files from radmc3d_inputs
-        input_files = [
-            'amr_grid.inp', 'wavelength_micron.inp',
-            'stars.inp', 'dustopac.inp',
-            'dust_density.binp',
-            'gas_velocity.binp',
-            'microturbulence.binp',
-            'gas_temperature.*',
-            'levelpop_*.dat',
-            'numberdens_*.binp',
-            'radmc3d.inp', 'lines.inp', 'molecule_*.inp',
-            'external_source.inp'
-        ]
-        
-        # All output files from radmc3d_outputs
-        output_files = ['mean_intensity.out']
-
-        create_radmc3d_symlinks(
-            model_dir=self.model_dir,
-            inputs_dir=self.inputs_dir,
-            input_files=input_files,
-            active_symlinks=self._active_symlinks,
-            outputs_dir=self.outputs_dir,
-            output_files=output_files,
-        )
-
-        # Clean up any old temperature files before symlinking
-        p = self.model_dir / 'dust_temperature.bdat'
-        if p.exists() or p.is_symlink():
-            p.unlink()
-
-        temp_symlink = ensure_temperature_symlink(
-            model_dir=self.model_dir,
-            outputs_dir=self.outputs_dir,
-            output_dir=self.outputs_dir,
-        )
-        if not temp_symlink:
-            raise RuntimeError(
-                "radmc3d image requires dust_temperature.bdat, but no temperature file was found."
-            )
-
-        if temp_symlink not in self._active_symlinks:
-            self._active_symlinks.append(temp_symlink)
-    
-    def cleanup_symlinks(self) -> None:
-        """Remove all symlinks created by create_symlinks().
-        
-        This ensures the model directory stays clean after RADMC-3D runs.
-        Only removes symlinks that were tracked by this instance.
-        """
-        cleanup_symlink_paths(self._active_symlinks)
-        
-    def readImage(self, fname: str | Path = 'image.bout', binary: bool = True) -> None:
-        """Read a RADMC-3D image file.
+    def readImage(self, fname: str | Path = 'image.bout') -> None:
+        """Read a binary RADMC-3D image file (``image.bout``).
         
         Parameters
         ----------
         fname : str or Path, optional
             Path to the RADMC-3D binary image file (default: 'image.bout')
-        binary : bool, optional
-            Kept for API compatibility. DiskBridge image handling uses binary RADMC output.
             
         Notes
         -----
@@ -1000,45 +939,60 @@ class RadImage:
         # Run command with symlink management
         cmd_str = ' '.join(cmd)
         logger.info(f"Running: {cmd_str}")
-        
-        for image_file in (self.model_dir / 'image.bout', self.model_dir / 'image.out'):
-            if image_file.exists() or image_file.is_symlink():
-                image_file.unlink()
-        
-        # Create symlinks to organized input files
-        self.create_symlinks()
-        
-        try:
-            returncode, stdout, stderr, _, _ = run_radmc3d_and_log(
-                cmd,
-                self.model_dir,
-                section='image',
-                log_path=self.model_dir / 'radmc3d.out',
-                command_str=cmd_str,
-                preserve_existing=False,
-            )
-        finally:
-            # Always clean up symlinks
-            self.cleanup_symlinks()
 
+        image_file = self.model_dir / 'image.bout'
+        if image_file.exists() or image_file.is_symlink():
+            image_file.unlink()
+
+        input_files = [
+            'amr_grid.inp', 'wavelength_micron.inp',
+            'stars.inp', 'dustopac.inp',
+            'dust_density.binp',
+            'gas_velocity.binp',
+            'microturbulence.binp',
+            'gas_temperature.binp',
+            'levelpop_*.dat',
+            'numberdens_*.binp',
+            'radmc3d.inp', 'lines.inp', 'molecule_*.inp',
+            'external_source.inp',
+        ]
         log_path = self.model_dir / 'radmc3d.out'
-        
-        if returncode != 0:
-            logger.error(f"RADMC-3D image failed (see {log_path})")
-            errors = _extract_radmc_errors(log_path)
-            if errors:
-                logger.error(f"RADMC-3D errors:\n{errors}")
-                raise RuntimeError(
-                    f"radmc3d image failed with exit code {returncode} and errors:\n{errors}"
-                )
-            raise RuntimeError(f"radmc3d image failed with exit code {returncode}")
 
-        if not (self.model_dir / "image.bout").exists():
+        with SymlinkContext(
+            model_dir=self.model_dir,
+            inputs_dir=self.inputs_dir,
+            input_files=input_files,
+        ) as ctx:
+            p = self.model_dir / 'dust_temperature.bdat'
+            if p.exists() or p.is_symlink():
+                p.unlink()
+            temp_symlink = ensure_temperature_symlink(
+                model_dir=self.model_dir,
+                outputs_dir=self.outputs_dir,
+                output_dir=self.outputs_dir,
+            )
+            if not temp_symlink:
+                raise RuntimeError(
+                    "radmc3d image requires dust_temperature.bdat, but no temperature file was found."
+                )
+            if temp_symlink not in ctx._active_symlinks:
+                ctx._active_symlinks.append(temp_symlink)
+
+            run_radmc3d(
+                cmd[1:],
+                self.model_dir,
+                log_section='image',
+                log_path=log_path,
+                preserve_log=False,
+                command_str=cmd_str,
+            )
+
+        if not image_file.exists():
             errors = _extract_radmc_errors(log_path)
             if errors:
                 raise RuntimeError(f"radmc3d image did not produce image.bout; errors:\n{errors}")
-            raise RuntimeError(f"radmc3d image completed but did not produce {self.model_dir / 'image.bout'}")
-        
+            raise RuntimeError(f"radmc3d image completed but did not produce {image_file}")
+
         logger.debug("RADMC-3D image completed successfully")
     
     def _get_iline(self, molecule: str, transition: int) -> int:
@@ -1330,10 +1284,7 @@ class RadImage:
         
         from .writer import RadWriter
         writer = RadWriter(self.model)
-        writer.write_gas_velocity(
-            binary=True,
-            output_dir=str(self.model_dir)
-        )
+        writer.write_gas_velocity(output_dir=str(self.model_dir))
         logger.info("Created gas_velocity.binp")
 
     def _ensure_microturbulence(self) -> None:
@@ -1405,35 +1356,19 @@ class RadImage:
             )
         line_mode = next(iter(line_modes))
         
-        # Read existing file
-        if inp_file.exists():
-            with open(inp_file, 'r') as f:
-                content = f.read()
-        else:
-            content = ""
-        
         logger.info("Updating radmc3d.inp for line transfer...")
-        
+
         # If file doesn't exist, create it in inputs_dir
         if not inp_file.exists():
             self.inputs_dir.mkdir(parents=True, exist_ok=True)
-            inp_file = self.inputs_dir / 'radmc3d.inp'
-            
-            # Write/update configuration
-            from .writer import RadWriter
-            writer = RadWriter(self.model, organize_files=True) if self.model else None
-            
-            if writer:
+            if self.model is not None:
+                from .writer import RadWriter
+                writer = RadWriter(self.model, organize_files=True)
                 writer.write_radmc3d_inp(
                     output_dir=str(self.model_dir),
                     incl_dust=1,
                     incl_lines=1,
                 )
-                # Re-read to get the file in inputs_dir
-                inp_file = self.inputs_dir / 'radmc3d.inp'
-                if inp_file.exists():
-                    with open(inp_file, 'r') as f:
-                        content = f.read()
 
         use_line_gas_temperature = _line_mode_uses_gas_temperature(line_mode)
         if use_line_gas_temperature:
@@ -1456,27 +1391,8 @@ class RadImage:
             "itempdecoup": "1",
             "rto_style": rto_style,
         }
-        lines = content.splitlines()
-        seen = set()
-        updated = []
-        for line in lines:
-            stripped = line.strip()
-            if "=" not in stripped or stripped.startswith("#"):
-                updated.append(line)
-                continue
-            key = stripped.split("=", 1)[0].strip()
-            if key in settings:
-                updated.append(f"{key} = {settings[key]}")
-                seen.add(key)
-            else:
-                updated.append(line)
+        update_key_value_file(inp_file, settings)
 
-        for key, value in settings.items():
-            if key not in seen:
-                updated.append(f"{key} = {value}")
-
-        inp_file.write_text("\n".join(updated) + "\n")
-        
         logger.info(f"Updated radmc3d.inp at {inp_file}")
 
     def _line_setup_for_molecule(self, molecule: str) -> dict:
@@ -1513,14 +1429,6 @@ class RadImage:
                 "line_mode": line_mode,
                 "colliders": [],
             }
-
-        value = str(getattr(self.params, "line_colliders", "")).strip().lower()
-        if value != "gow17_lamda":
-            raise ValueError(
-                "For GOW17 non-LTE line transfer, DiskBridge supports only "
-                "line_colliders = gow17_lamda. "
-                "Do not use [h2, h], h2, h, auto, or arbitrary collider lists."
-            )
 
         return {
             "line_mode": line_mode,

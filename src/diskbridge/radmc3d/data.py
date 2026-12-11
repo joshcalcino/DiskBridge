@@ -1,11 +1,8 @@
-"""RADMC-3D data reader class.
+"""RADMC-3D binary data reader utilities and ``RadData`` class.
 
-This module provides the radmc3dData class for reading RADMC-3D output files,
-handling both ASCII and binary formats. It mirrors the structure of radmc3dPy.data
-but adapted for DiskBridge's Model class.
-
-The class is separate from the writer functionality, providing clean separation
-between input (writer) and output (data reader) operations.
+DiskBridge reads RADMC-3D field products exclusively in binary formats
+(``.bdat``, ``.bout``, ``.binp``), plus RADMC-3D ``levelpop_<species>.dat``
+tables for external line-population runs.
 """
 
 from __future__ import annotations
@@ -18,6 +15,192 @@ if TYPE_CHECKING:
 
 from diskbridge._logging import logger
 from diskbridge._units import Quantity, units
+
+
+def _read_mean_intensity_header(
+    handle,
+    path: Path,
+    *,
+    read_frequencies: bool = True,
+) -> tuple[np.ndarray, int, np.dtype, int, int, Optional[np.ndarray]]:
+    """Read and validate the binary header (and optional frequency grid) of a ``.bout`` file."""
+    header = np.fromfile(handle, dtype=np.int64, count=4)
+    if header.size != 4:
+        raise ValueError(f"{path} has an incomplete binary header")
+    if int(header[0]) != 2:
+        raise ValueError(f"{path} has unsupported mean-intensity format {int(header[0])}")
+    precision = int(header[1])
+    dtype = dtype_from_radmc_precision(path, precision)
+    ncells = int(header[2])
+    nwav = int(header[3])
+    if ncells < 0 or nwav < 0:
+        raise ValueError(f"{path} has negative dimensions (ncells={ncells}, nwav={nwav})")
+    frequencies: Optional[np.ndarray] = None
+    if read_frequencies:
+        frequencies = np.fromfile(handle, dtype=np.float64, count=nwav)
+        if frequencies.size != nwav:
+            raise ValueError(f"{path} has an incomplete frequency grid")
+    return header, precision, dtype, ncells, nwav, frequencies
+
+
+def validate_temperature_binary(
+    path: Path,
+    *,
+    expected_ncells: int,
+    expected_nspec: int,
+) -> None:
+    """Validate a binary RADMC-3D dust-temperature header and file size."""
+    path = Path(path)
+    with path.open("rb") as handle:
+        header = np.fromfile(handle, dtype=np.int64, count=4)
+    if header.size != 4:
+        raise ValueError(f"Incomplete dust-temperature header: {path}")
+    if int(header[0]) != 1:
+        raise ValueError(f"Unsupported dust-temperature binary header: {path}")
+    dtype = dtype_from_radmc_precision(path, int(header[1]))
+    if int(header[2]) != int(expected_ncells):
+        raise ValueError(
+            f"Dust-temperature cell count mismatch in {path}: "
+            f"{int(header[2])} != {int(expected_ncells)}"
+        )
+    if int(header[3]) != int(expected_nspec):
+        raise ValueError(
+            f"Dust-temperature species count mismatch in {path}: "
+            f"{int(header[3])} != {int(expected_nspec)}"
+        )
+    expected_size = 32 + int(dtype.itemsize) * int(header[2]) * int(header[3])
+    if path.stat().st_size != expected_size:
+        raise ValueError(
+            f"Incomplete dust-temperature payload in {path}: "
+            f"{path.stat().st_size} bytes != {expected_size}"
+        )
+
+
+def validate_mean_intensity_binary(
+    path: Path,
+    *,
+    expected_ncells: int,
+    expected_nwavelengths: int,
+) -> None:
+    """Validate a binary RADMC-3D mean-intensity header and file size."""
+    path = Path(path)
+    with path.open("rb") as handle:
+        header, _precision, dtype, ncells, nwav, _ = _read_mean_intensity_header(
+            handle,
+            path,
+            read_frequencies=False,
+        )
+    if ncells != int(expected_ncells):
+        raise ValueError(
+            f"Mean-intensity cell count mismatch in {path}: "
+            f"{ncells} != {int(expected_ncells)}"
+        )
+    if nwav != int(expected_nwavelengths):
+        raise ValueError(
+            f"Mean-intensity wavelength count mismatch in {path}: "
+            f"{nwav} != {int(expected_nwavelengths)}"
+        )
+    expected_size = 32 + 8 * nwav + int(dtype.itemsize) * ncells * nwav
+    if path.stat().st_size != expected_size:
+        raise ValueError(
+            f"Incomplete mean-intensity payload in {path}: "
+            f"{path.stat().st_size} bytes != {expected_size}"
+        )
+
+
+def read_levelpop_dat(path: str | Path) -> tuple[int, int, np.ndarray, np.ndarray]:
+    """Read a RADMC-3D ``levelpop_<species>.dat`` file without giant token lists.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Path to ``levelpop_<species>.dat``.
+
+    Returns
+    -------
+    n_cells, n_levels, levels_1based, populations : tuple
+        Cell count, level count, 1-based level indices, and populations array
+        with shape ``(n_cells, n_levels)``.
+    """
+    path = Path(path)
+    header_tokens: list[str] = []
+    leftover_tokens: list[str] = []
+
+    with path.open("r") as f:
+        for line in f:
+            parts = line.split()
+            if not parts:
+                continue
+            header_tokens.extend(parts)
+            if len(header_tokens) >= 3:
+                break
+
+        if len(header_tokens) < 3:
+            raise ValueError(f"{path} is too short to be a valid levelpop file")
+
+        _fmt = int(header_tokens[0])
+        n_cells = int(header_tokens[1])
+        n_levels = int(header_tokens[2])
+        if n_cells < 0 or n_levels < 0:
+            raise ValueError(
+                f"{path} has negative dimensions (n_cells={n_cells}, n_levels={n_levels})"
+            )
+
+        need_header = 3 + n_levels
+        while len(header_tokens) < need_header:
+            line = f.readline()
+            if not line:
+                break
+            parts = line.split()
+            if parts:
+                header_tokens.extend(parts)
+
+        if len(header_tokens) < need_header:
+            raise ValueError(
+                f"{path}: expected at least {need_header + n_cells * n_levels} tokens, "
+                f"got {len(header_tokens)}"
+            )
+
+        levels = np.asarray(header_tokens[3:need_header], dtype=np.int64)
+        leftover_tokens = header_tokens[need_header:]
+
+        expected_vals = n_cells * n_levels
+        payload = np.empty(expected_vals, dtype=np.float64)
+        filled = 0
+
+        if leftover_tokens and filled < expected_vals:
+            chunk = np.asarray(leftover_tokens, dtype=np.float64)
+            take = min(chunk.size, expected_vals - filled)
+            payload[filled : filled + take] = chunk[:take]
+            filled += take
+
+        chunk_lines: list[str] = []
+        chunk_line_limit = 4096
+        while filled < expected_vals:
+            line = f.readline()
+            if line:
+                if line.strip():
+                    chunk_lines.append(line)
+                    if len(chunk_lines) < chunk_line_limit:
+                        continue
+            elif not chunk_lines:
+                break
+
+            chunk = np.fromstring(" ".join(chunk_lines), dtype=np.float64, sep=" ")
+            chunk_lines.clear()
+            if chunk.size == 0:
+                continue
+            take = min(chunk.size, expected_vals - filled)
+            payload[filled : filled + take] = chunk[:take]
+            filled += take
+
+    if filled < expected_vals:
+        raise ValueError(
+            f"{path}: expected at least {need_header + expected_vals} tokens, "
+            f"got {need_header + filled}"
+        )
+
+    return n_cells, n_levels, levels, payload.reshape(n_cells, n_levels)
 
 
 def combine_mean_intensity_files(
@@ -64,23 +247,15 @@ def combine_mean_intensity_files(
         raise ValueError("chunk_values must be positive")
 
     with first.open("rb") as f1, second.open("rb") as f2:
-        header1 = np.fromfile(f1, dtype=np.int64, count=4)
-        header2 = np.fromfile(f2, dtype=np.int64, count=4)
-        if header1.size != 4 or header2.size != 4:
-            raise ValueError("Mean-intensity input has an incomplete binary header")
+        header1, precision, dtype, ncells, nwav, frequencies1 = _read_mean_intensity_header(
+            f1, first, read_frequencies=True
+        )
+        header2, _prec2, _dtype2, _nc2, _nw2, frequencies2 = _read_mean_intensity_header(
+            f2, second, read_frequencies=True
+        )
         if not np.array_equal(header1, header2):
             raise ValueError("Mean-intensity binary headers do not match")
-        if int(header1[0]) != 2:
-            raise ValueError(f"Unsupported mean-intensity format {int(header1[0])}")
-
-        precision = int(header1[1])
-        dtype = dtype_from_radmc_precision(first, precision)
-        ncells = int(header1[2])
-        nwav = int(header1[3])
-        frequencies1 = np.fromfile(f1, dtype=np.float64, count=nwav)
-        frequencies2 = np.fromfile(f2, dtype=np.float64, count=nwav)
-        if frequencies1.size != nwav or frequencies2.size != nwav:
-            raise ValueError("Mean-intensity input has an incomplete frequency grid")
+        assert frequencies1 is not None and frequencies2 is not None
         if not np.array_equal(frequencies1, frequencies2):
             raise ValueError("Mean-intensity frequency grids do not match")
 
@@ -144,21 +319,14 @@ def radial_shell_mean_intensity(
     if volumes.ndim != 3:
         raise ValueError("volumes must have shape (nr, ntheta, nphi)")
     with path.open("rb") as f:
-        header = np.fromfile(f, dtype=np.int64, count=4)
-        if header.size != 4:
-            raise ValueError(f"{path} has an incomplete binary header")
-        if int(header[0]) != 2:
-            raise ValueError(f"{path} has unsupported format {int(header[0])}")
-        dtype = dtype_from_radmc_precision(path, int(header[1]))
-        ncells = int(header[2])
-        nwav = int(header[3])
+        _header, _precision, dtype, ncells, nwav, frequencies = _read_mean_intensity_header(
+            f, path, read_frequencies=True
+        )
+        assert frequencies is not None
         if ncells != int(volumes.size):
             raise ValueError(
                 f"{path} contains {ncells} cells but volumes contain {volumes.size}"
             )
-        frequencies = np.fromfile(f, dtype=np.float64, count=nwav)
-        if frequencies.size != nwav:
-            raise ValueError(f"{path} has an incomplete frequency grid")
     offset = 4 * np.dtype(np.int64).itemsize + nwav * np.dtype(np.float64).itemsize
     payload = np.memmap(path, mode="r", dtype=dtype, offset=offset, shape=(nwav, ncells))
     radial_volume = np.sum(volumes, axis=(1, 2))
@@ -235,12 +403,12 @@ def read_radmc_binp_field(path: str | Path, *, components: int) -> tuple[np.ndar
 
 
 class RadData:
-    """RADMC-3D data reader for output files.
+    """RADMC-3D binary data reader for output and input field files.
     
-    This class handles reading RADMC-3D output files (dust temperature, 
-    gas temperature, dust density, mean intensity, etc.) in both ASCII 
-    and binary formats. It works with a DiskBridge Model instance to
-    ensure consistency with the mesh structure.
+    This class handles reading binary RADMC-3D field files (dust temperature,
+    gas temperature, gas velocity, microturbulence, number densities, and
+    mean intensity). It works with a DiskBridge Model instance to ensure
+    consistency with the mesh structure.
     
     The class does NOT handle model building or writing input files - 
     those are handled by RADMC3DWriter. This maintains clear separation
@@ -577,54 +745,33 @@ class RadData:
         
         return self.ndens_mol
 
-    @staticmethod
-    def _read_n_floats_from_text(f, n: int) -> np.ndarray:
-        vals: list[float] = []
-        while len(vals) < n:
-            line = f.readline()
-            if not line:
-                break
-            parts = line.split()
-            if not parts:
-                continue
-            for p in parts:
-                vals.append(float(p))
-                if len(vals) >= n:
-                    break
-        if len(vals) != n:
-            raise ValueError(f"Expected {n} floats, got {len(vals)}")
-        return np.asarray(vals, dtype=float)
-
     def read_mean_intensity_file(self, path: str | Path) -> tuple[Quantity, Quantity]:
+        """Read a binary RADMC-3D ``mean_intensity.bout`` file."""
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"Mean intensity file not found: {path}")
+        if path.suffix != '.bout':
+            raise ValueError(
+                f"Mean intensity requires binary .bout format, got {path.name}"
+            )
 
-        if path.suffix == '.bout':
-            with open(path, 'rb') as f:
-                hdr4 = np.fromfile(f, dtype=np.int64, count=4)
-                if hdr4.size < 4:
-                    raise ValueError(f"{path} has incomplete header")
-                prec = int(hdr4[1])
-                nrcells = int(hdr4[2])
-                nwav = int(hdr4[3])
-                self._validate_cell_count(path, nrcells)
-                freq_hz = np.fromfile(f, dtype=np.float64, count=nwav) * units('Hz')
-                dtype = np.float64 if prec == 8 else np.float32
-                j_flat = np.fromfile(f, dtype=dtype, count=nwav * nrcells).astype(np.float64, copy=False)
-            j_lambda = j_flat.reshape((nwav, nrcells)).T * units('erg/(s*cm^2*Hz*sr)')
-            return freq_hz, j_lambda
-
-        with open(path, 'r') as f:
-            _ = int(f.readline().strip())
-            nrcells = int(f.readline().strip())
-            nwav = int(f.readline().strip())
+        with open(path, 'rb') as f:
+            _hdr, _prec, dtype, nrcells, nwav, freq_arr = _read_mean_intensity_header(
+                f, path, read_frequencies=True
+            )
+            assert freq_arr is not None
             self._validate_cell_count(path, nrcells)
-            freq_vals = self._read_n_floats_from_text(f, nwav)
-            freq_hz = freq_vals * units('Hz')
-            j_vals = self._read_n_floats_from_text(f, nwav * nrcells)
-            j_lambda = j_vals.reshape((nwav, nrcells)).T * units('erg/(s*cm^2*Hz*sr)')
-            return freq_hz, j_lambda
+            freq_hz = freq_arr * units('Hz')
+            j_flat = np.fromfile(f, dtype=dtype, count=nwav * nrcells).astype(
+                np.float64,
+                copy=False,
+            )
+            if j_flat.size != nwav * nrcells:
+                raise ValueError(
+                    f"{path} has {j_flat.size} intensity values, expected {nwav * nrcells}"
+                )
+        j_lambda = j_flat.reshape((nwav, nrcells)).T * units('erg/(s*cm^2*Hz*sr)')
+        return freq_hz, j_lambda
 
     def _findDataFile(self, basename: str) -> Optional[Path]:
         """Find a data file with strict binary-only extension mapping.
@@ -705,11 +852,12 @@ class RadData:
                 )
             self._validate_cell_count(fname, int(ncells))
             
+            dtype = dtype_from_radmc_precision(fname, int(prec))
             total_bytes = fname.stat().st_size
             header_bytes_min = 3 * 8
             remaining_bytes = total_bytes - header_bytes_min
             nspec = 1
-            item_bytes = 8 if prec == 8 else 4
+            item_bytes = int(dtype.itemsize)
 
             if remaining_bytes > item_bytes * ncells:
                 extra = np.fromfile(f, dtype=np.int64, count=1)
@@ -720,8 +868,7 @@ class RadData:
                         nspec = candidate_nspec
                     else:
                         f.seek(-8, 1)
-            
-            dtype = np.float64 if prec == 8 else np.float32
+
             data = np.fromfile(f, dtype=dtype)
             
             if nspec > 1:

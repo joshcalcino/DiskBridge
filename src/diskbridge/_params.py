@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Union, List, Optional, Dict, get_origin, get_args, get_type_hints
+from typing import Union, List, Optional, Dict, Sequence, get_origin, get_args, get_type_hints
 import re
 import sys
 
@@ -67,7 +67,7 @@ class Params:
     nline: Union[int, List[int]]
     microturbulence: Optional[Union[Quantity, List[Quantity]]]
     line_mode: Union[int, List[int]]
-    line_colliders: Union[str, List[str]]
+    line_colliders: str
     photodissociation: Union[bool, List[bool]]
     freezeout: Union[bool, List[bool]]
     photodesorption: Union[bool, List[bool]]
@@ -321,6 +321,45 @@ def _set_global_params(params_obj: Params) -> Params:
     return params_obj
 
 
+def parse_params(filename: Optional[Union[str, Path]] = None) -> Params:
+    """Parse DiskBridge parameters without modifying global state.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path, optional
+        User parameter file containing overrides. If not provided, only the
+        package defaults are loaded.
+
+    Returns
+    -------
+    Params
+        Parsed parameter object after applying defaults and overrides.
+    """
+    values = _parse_param_file(DEFAULT_PARAMS_FILE)
+    if filename is not None:
+        values.update(_parse_param_file(Path(filename)))
+
+    type_hints = get_type_hints(Params)
+    kwargs = {}
+    for field in fields(Params):
+        key = field.name
+        field_type = type_hints[key]
+        if key not in values:
+            if type(None) in get_args(field_type):
+                kwargs[key] = None
+                continue
+            raise KeyError(
+                f"Missing required parameter '{key}' in params.txt (no default provided)."
+            )
+        kwargs[key] = _parse_value(values[key], field_type, param_name=key)
+
+    params_obj = Params(**kwargs)
+    opacity_path = Path(params_obj.opacity_dir)
+    if not opacity_path.is_absolute():
+        params_obj.opacity_dir = str((REPO_ROOT / opacity_path).resolve())
+    return params_obj
+
+
 def read_params(filename: Optional[Union[str, Path]] = None) -> Params:
     """Load and activate DiskBridge parameters.
 
@@ -335,40 +374,37 @@ def read_params(filename: Optional[Union[str, Path]] = None) -> Params:
     Params
         The active parameter object after applying defaults and overrides.
     """
+    return _set_global_params(parse_params(filename))
 
-    # 1. Read defaults (the *real* default source)
-    values = _parse_param_file(DEFAULT_PARAMS_FILE)
 
-    # 2. Overlay user file
-    if filename is not None:
-        user_vals = _parse_param_file(Path(filename))
-        values.update(user_vals)
-
-    # 3. Build typed Params instance
-    # Use get_type_hints to resolve string annotations to actual types
-    type_hints = get_type_hints(Params)
-    
-    kwargs = {}
-    for field in fields(Params):
-        key = field.name
-        # Use the resolved type from type_hints, not field.type which may be a string
-        field_type = type_hints[key]
-        if key not in values:
-            if type(None) in get_args(field_type):
-                kwargs[key] = None
-                continue
-            raise KeyError(
-                f"Missing required parameter '{key}' in params.txt (no default provided)."
+def _broadcast_param_group(
+    params_obj: Params,
+    param_names: Sequence[str],
+    *,
+    count_key: str,
+    group_label: str,
+    item_label: str,
+) -> dict:
+    """Convert scalar-or-list parameter attributes into equal-length lists."""
+    lists = {
+        key: (value if isinstance(value, list) else [value])
+        for key in param_names
+        for value in (getattr(params_obj, key),)
+    }
+    count = max(len(values) for values in lists.values())
+    canonical: dict[str, object] = {count_key: count}
+    for key, values in lists.items():
+        if len(values) == 1 and count > 1:
+            canonical[key] = values * count
+        elif len(values) == count:
+            canonical[key] = values
+        else:
+            raise ValueError(
+                f"{group_label} parameter '{key}' has length {len(values)}, but other "
+                f"parameters imply {count} {item_label}. Each parameter must have "
+                f"length 1 or {count}."
             )
-        raw = values[key]
-        parsed = _parse_value(raw, field_type, param_name=key)
-        kwargs[key] = parsed
-
-    params_obj = Params(**kwargs)
-    opacity_path = Path(params_obj.opacity_dir)
-    if not opacity_path.is_absolute():
-        params_obj.opacity_dir = str((REPO_ROOT / opacity_path).resolve())
-    return _set_global_params(params_obj)
+    return canonical
 
 
 def canonicalize_dust_params(params_obj: Params) -> dict:
@@ -391,37 +427,21 @@ def canonicalize_dust_params(params_obj: Params) -> dict:
             - 'grain_density': list of floats
             - 'species': list of strings
     """
-    # Dust parameters to canonicalize
-    dust_param_names = [
-        'amin', 'amax', 'pindex', 'dust_to_gas_ratio',
-        'nbins', 'grain_density', 'species'
-    ]
-    
-    # Convert each to list
-    def to_list(x):
-        return x if isinstance(x, list) else [x]
-    
-    lists = {k: to_list(getattr(params_obj, k)) for k in dust_param_names}
-    
-    # Determine number of components
-    ncomp = max(len(v) for v in lists.values())
-    
-    # Broadcast scalars and validate lengths
-    canonical = {'ncomp': ncomp}
-    for k, v in lists.items():
-        if len(v) == 1 and ncomp > 1:
-            # Broadcast scalar to all components
-            canonical[k] = v * ncomp
-        elif len(v) == ncomp:
-            # Already correct length
-            canonical[k] = v
-        else:
-            raise ValueError(
-                f"Dust parameter '{k}' has length {len(v)}, but other parameters "
-                f"imply {ncomp} components. Each parameter must have length 1 or {ncomp}."
-            )
-    
-    return canonical
+    return _broadcast_param_group(
+        params_obj,
+        (
+            'amin',
+            'amax',
+            'pindex',
+            'dust_to_gas_ratio',
+            'nbins',
+            'grain_density',
+            'species',
+        ),
+        count_key='ncomp',
+        group_label='Dust',
+        item_label='components',
+    )
 
 
 def canonicalize_line_params(params_obj: Params) -> dict:
@@ -441,37 +461,23 @@ def canonicalize_line_params(params_obj: Params) -> dict:
         Canonical gas line parameters with ``nlines`` and one list per line
         parameter.
     """
-    line_param_names = [
-        "gasspecies",
-        "iline",
-        "abundance",
-        "width",
-        "nline",
-        "line_mode",
-        "line_colliders",
-        "photodissociation",
-        "freezeout",
-        "photodesorption",
-    ]
-
-    def to_list(x):
-        return x if isinstance(x, list) else [x]
-
-    lists = {k: to_list(getattr(params_obj, k)) for k in line_param_names}
-    nlines = max(len(v) for v in lists.values())
-
-    canonical = {"nlines": nlines}
-    for k, v in lists.items():
-        if len(v) == 1 and nlines > 1:
-            canonical[k] = v * nlines
-        elif len(v) == nlines:
-            canonical[k] = v
-        else:
-            raise ValueError(
-                f"Line parameter '{k}' has length {len(v)}, but other parameters "
-                f"imply {nlines} line species. Each parameter must have length 1 "
-                f"or {nlines}."
-            )
+    canonical = _broadcast_param_group(
+        params_obj,
+        (
+            "gasspecies",
+            "iline",
+            "abundance",
+            "width",
+            "nline",
+            "line_mode",
+            "photodissociation",
+            "freezeout",
+            "photodesorption",
+        ),
+        count_key="nlines",
+        group_label="Line",
+        item_label="line species",
+    )
 
     canonical["gasspecies"] = [str(sp).lower() for sp in canonical["gasspecies"]]
     raw_line_colliders = getattr(params_obj, "line_colliders", "gow17_lamda")

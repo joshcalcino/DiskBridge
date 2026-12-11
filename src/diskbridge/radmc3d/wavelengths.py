@@ -139,47 +139,28 @@ def build_wavelength_grid(
 def write_wavelength_file(
     filepath: Path,
     wavelengths_um: np.ndarray,
-    file_format: str = 'mcmono',
+    *,
+    fmt: str = '.6f',
 ) -> None:
-    """Write wavelength file for RADMC-3D.
-    
+    """Write a RADMC-3D wavelength file (one wavelength per line).
+
     Parameters
     ----------
     filepath : Path
-        Output file path
+        Output file path.
     wavelengths_um : ndarray
-        Wavelengths in microns
-    file_format : str, optional
-        Format: 'mcmono' or 'standard' (default: 'mcmono')
-        
-    Notes
-    -----
-    mcmono format: 
-        n_wavelengths
-        wavelength_1
-        wavelength_2
-        ...
-        
-    standard format (wavelength_micron.inp):
-        n_wavelengths
-        wavelength_1 wavelength_2 ...
+        Wavelengths in microns.
+    fmt : str, optional
+        Python format specification for each wavelength value (default ``'.6f'``).
     """
     validate_wavelength_array(wavelengths_um, "wavelengths")
-    
+
     filepath = Path(filepath)
-    
     with open(filepath, 'w') as f:
-        if file_format == 'mcmono':
-            f.write(f'{wavelengths_um.size}\n')
-            for lam in wavelengths_um:
-                f.write(f'{lam:.6f}\n')
-        elif file_format == 'standard':
-            f.write(f'{wavelengths_um.size}\n')
-            for lam in wavelengths_um:
-                f.write(f'{lam:.6e}\n')
-        else:
-            raise ValueError(f"Unknown file_format: {file_format}")
-    
+        f.write(f'{wavelengths_um.size}\n')
+        for lam in wavelengths_um:
+            f.write(f'{lam:{fmt}}\n')
+
     logger.debug(f"Wrote {filepath} with {wavelengths_um.size} wavelengths")
 
 
@@ -212,7 +193,11 @@ def read_wavelength_file(filepath: Path) -> np.ndarray:
             if len(wavelengths) >= n_wavelengths:
                 break
     
-    wavelengths = np.array(wavelengths[:n_wavelengths])
+    if len(wavelengths) < n_wavelengths:
+        raise ValueError(
+            f"Expected {n_wavelengths} wavelengths in {filepath}, got {len(wavelengths)}"
+        )
+    wavelengths = np.array(wavelengths[:n_wavelengths], dtype=float)
     validate_wavelength_array(wavelengths, "wavelength file")
     
     logger.debug(f"Read {wavelengths.size} wavelengths from {filepath}")
@@ -220,107 +205,57 @@ def read_wavelength_file(filepath: Path) -> np.ndarray:
 
 
 def build_mcmono_wavelengths(
-    wavelength_source: str,
-    wavelength_file: Optional[Path],
     uv_min_um: float,
     uv_max_um: float,
     n_wavelengths: Optional[int],
-    n_uv_enforce: int,
     spacing: str = 'log',
     provided_wavelengths: Optional[np.ndarray] = None,
     extra_enforced_wavelengths_um: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Build mcmono wavelength grid with optional UV enforcement.
-    
+    """Build an mcmono UV wavelength grid with optional exact edge insertion.
+
     Parameters
     ----------
-    wavelength_source : str
-        Source: 'uv' (UV range only) or 'external' (from file)
-    wavelength_file : Path or None
-        Path to wavelength_micron.inp (required if source='external')
     uv_min_um : float
-        UV range minimum in microns
+        UV range minimum in microns.
     uv_max_um : float
-        UV range maximum in microns
+        UV range maximum in microns.
     n_wavelengths : int or None
-        Number of wavelengths (None = use all from file)
-    n_uv_enforce : int
-        Number of UV wavelengths to enforce (0 = no enforcement)
+        Number of base wavelengths (required unless ``provided_wavelengths`` is given).
     spacing : str, optional
-        'linear' or 'log' (default: 'log')
-    provided_wavelengths : ndarray or None
-        Pre-provided wavelength array (overrides all other options)
+        ``'linear'`` or ``'log'`` (default: ``'log'``).
+    provided_wavelengths : ndarray or None, optional
+        Pre-provided wavelength array (overrides generated grid).
     extra_enforced_wavelengths_um : ndarray or None, optional
         Additional wavelengths in microns to include exactly.
-        
+
     Returns
     -------
     ndarray
-        Wavelength grid in microns
-        
+        Strictly increasing wavelength grid in microns.
+
     Raises
     ------
     ValueError
-        If parameters are invalid
+        If parameters or resulting wavelengths are invalid.
     """
     if provided_wavelengths is not None:
         wavelengths = np.asarray(provided_wavelengths, dtype=float)
         validate_wavelength_array(wavelengths, "provided wavelengths")
-        if extra_enforced_wavelengths_um is not None:
-            extra = np.asarray(extra_enforced_wavelengths_um, dtype=float).reshape(-1)
-            wavelengths = np.unique(np.concatenate([wavelengths, extra]))
-            validate_wavelength_array(wavelengths, "provided wavelengths")
-        return wavelengths
-    
-    if wavelength_source == 'uv':
-        if n_wavelengths is None:
-            raise ValueError("n_wavelengths required for source='uv'")
-        if n_wavelengths < 2:
+    else:
+        if n_wavelengths is None or n_wavelengths < 2:
             raise ValueError("n_wavelengths must be >= 2")
-        
         wavelengths = build_wavelength_grid(
             wmin=Quantity(uv_min_um, 'micron'),
             wmax=Quantity(uv_max_um, 'micron'),
             n_wavelengths=n_wavelengths,
             spacing=spacing,
         )
-        
-    elif wavelength_source == 'external':
-        if wavelength_file is None:
-            raise ValueError("wavelength_file required for source='external'")
-        if not wavelength_file.exists():
-            raise FileNotFoundError(f"Wavelength file not found: {wavelength_file}")
-        
-        wav_global = read_wavelength_file(wavelength_file)
-        
-        if n_wavelengths is None:
-            wavelengths = wav_global
-        else:
-            if n_wavelengths < 2:
-                raise ValueError("n_wavelengths must be >= 2")
-            lam_min = float(np.min(wav_global))
-            lam_max = float(np.max(wav_global))
-            
-            wavelengths = build_wavelength_grid(
-                wmin=Quantity(lam_min, 'micron'),
-                wmax=Quantity(lam_max, 'micron'),
-                n_wavelengths=n_wavelengths,
-                spacing=spacing,
-            )
-    else:
-        raise ValueError(f"wavelength_source must be 'uv' or 'external', got '{wavelength_source}'")
-    
-    # Enforce UV coverage if requested
-    if n_uv_enforce > 0:
-        if n_uv_enforce == 1:
-            raise ValueError("n_uv_enforce must be >= 2 or 0 (to disable)")
-        uv_grid = np.linspace(uv_min_um, uv_max_um, n_uv_enforce)
-        wavelengths = np.unique(np.concatenate([wavelengths, uv_grid]))
 
     if extra_enforced_wavelengths_um is not None:
         extra = np.asarray(extra_enforced_wavelengths_um, dtype=float).reshape(-1)
         if extra.size > 0:
             wavelengths = np.unique(np.concatenate([wavelengths, extra]))
-    
+
     validate_wavelength_array(wavelengths, "mcmono wavelength grid")
     return wavelengths

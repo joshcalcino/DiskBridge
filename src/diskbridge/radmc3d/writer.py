@@ -25,6 +25,7 @@ from diskbridge._constants import (
 )
 import diskbridge
 from .opacities import write_dust_opacity
+from .wavelengths import build_wavelength_grid, read_wavelength_file, write_wavelength_file
 from diskbridge.model.utils import transpose_to_axis_order
 from diskbridge.model.microturbulence import MICROTURBULENCE_FIELD, ensure_microturbulence_field
 from diskbridge.model.stellar import accretion_hotspot
@@ -78,13 +79,18 @@ class RadWriter:
             out[0] = max(out[0], 0.0)
             out[-1] = min(out[-1], 2.0 * np.pi)
             return out
-        # Compatibility for older saved FARGO snapshots. New readers should
-        # canonicalize phi at load time so this fallback is not normally used.
-        nphi = int(mesh.ncell("phi") or 0)
-        return np.linspace(0.0, 2.0 * np.pi, nphi + 1)
+        raise ValueError(
+            "Spherical mesh phi edges must lie within [0, 2*pi] rad for RADMC-3D; "
+            f"got [{edges[0]:.6g}, {edges[-1]:.6g}] rad."
+        )
 
     @staticmethod
-    def flatten_scalar_to_radmc_order(mesh, arr3d: np.ndarray) -> np.ndarray:
+    def flatten_scalar_to_radmc_order(
+        mesh,
+        arr3d: np.ndarray,
+        *,
+        axis_order: Optional[tuple[str, ...]] = None,
+    ) -> np.ndarray:
         """Flatten a native mesh-order scalar field in RADMC-3D cell order.
 
         Parameters
@@ -92,31 +98,32 @@ class RadWriter:
         mesh : diskbridge.model.mesh.Mesh
             Spherical or Cartesian mesh describing the native array axes.
         arr3d : ndarray
-            Scalar field in ``mesh.axis_names()`` order.
+            Scalar field in ``axis_order`` (defaults to ``mesh.axis_names()``).
+        axis_order : tuple of str, optional
+            Explicit axis order of ``arr3d`` if different from ``mesh.axis_names()``.
 
         Returns
         -------
         ndarray
             One-dimensional field with the RADMC-3D x/r index varying fastest.
         """
-
+        from_order = mesh.axis_names() if axis_order is None else axis_order
         arr = np.asarray(arr3d)
         if mesh.coord_system == 'spherical':
             arr = transpose_to_axis_order(
                 arr,
-                from_order=mesh.axis_names(),
+                from_order=from_order,
                 to_order=('phi', 'theta', 'r'),
             )
             return np.ascontiguousarray(arr).reshape(-1, order='C')
         if mesh.coord_system == 'cartesian':
             arr = transpose_to_axis_order(
                 arr,
-                from_order=mesh.axis_names(),
+                from_order=from_order,
                 to_order=('x', 'y', 'z'),
             )
             return np.asarray(arr).reshape(-1, order='F')
-        else:
-            raise ValueError(f"Unsupported coordinate system: {mesh.coord_system}")
+        raise ValueError(f"Unsupported coordinate system: {mesh.coord_system}")
 
     @staticmethod
     def flatten_vector_to_radmc_order(mesh, components: tuple[np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
@@ -320,31 +327,15 @@ class RadWriter:
         base_dir = Path(output_dir)
         output_dir = self._get_output_dir(base_dir, 'grid')
         filepath = output_dir / 'wavelength_micron.inp'
-        
-        # Get parameters from params
-        wmin_micron = self.params.lambda_min
-        wmax_micron = self.params.lambda_max
-        nwav = self.params.n_lambda
-        
-        # Convert to microns
-        wmin = wmin_micron.to('micron').magnitude
-        wmax = wmax_micron.to('micron').magnitude
-        
-        # Create logarithmically spaced wavelength grid
-        Pw = (wmax / wmin) ** (1.0 / (nwav - 1))
-        waves = np.zeros(nwav)
-        waves[0] = wmin
-        for i in range(1, nwav):
-            waves[i] = wmin * Pw ** i
 
-        waves[0] = wmin
-        waves[-1] = wmax
-        
-        with open(filepath, 'w') as f:
-            f.write(f'{nwav}\n')
-            for w in waves:
-                f.write(f'{w:13.6e}\n')
-        
+        waves = build_wavelength_grid(
+            self.params.lambda_min,
+            self.params.lambda_max,
+            self.params.n_lambda,
+            spacing='log',
+        )
+        write_wavelength_file(filepath, waves, fmt='13.6e')
+
         self.written_files['wavelength_micron.inp'] = filepath
         logger.info(f"Wrote wavelength grid file: {filepath}")
     
@@ -369,13 +360,15 @@ class RadWriter:
         tstar_K = self.params.teff.to('K').magnitude
         pos0 = Quantity(0.0, 'au').to('cm').magnitude
         pos_cgs = [pos0, pos0, pos0]  # Always at origin
-        wmin = self.params.lambda_min.to('micron').magnitude
-        wmax = self.params.lambda_max.to('micron').magnitude
         nwav = self.params.n_lambda
-        
+
         # Build wavelength grid (matches wavelength_micron.inp)
-        Pw = (wmax / wmin) ** (1.0 / (nwav - 1))
-        waves_micron = wmin * Pw ** np.arange(nwav)
+        waves_micron = build_wavelength_grid(
+            self.params.lambda_min,
+            self.params.lambda_max,
+            nwav,
+            spacing='log',
+        )
 
         stars = []
         stars.append({'R_cm': rstar_cgs, 'M_g': mstar_cgs, 'T_K': tstar_K})
@@ -464,139 +457,47 @@ class RadWriter:
     def write_dust_density(
         self,
         output_dir: str | Path = '.',
-        binary: bool = True,
     ) -> None:
-        """Write dust_density.inp or dust_density.binp file.
-        
-        Args:
-            output_dir: Directory to write the file
-            binary: Write binary format (True) or ASCII (False)
+        """Write binary ``dust_density.binp`` for all configured dust bins.
+
+        Parameters
+        ----------
+        output_dir : str or pathlib.Path, optional
+            Directory in which to write ``dust_density.binp``.
         """
         base_dir = Path(output_dir)
         output_dir = self._get_output_dir(base_dir, 'dust')
-        
+
         if self.model.dust is None:
             raise ValueError("Model has no dust data")
-        
-        # Get number of dust bins
+
         nbin = self.model.dust.nbin
         if nbin == 0:
             raise ValueError("Model has no dust bins defined")
-        
-        # Get mesh shape
+
         mesh = self.model.mesh
         if mesh is None:
             raise ValueError("Model has no mesh defined")
-        
-        shape = mesh.shape
-        ncells = int(np.prod(shape))
-        
-        if binary:
-            filepath = output_dir / 'dust_density.binp'
-            self._write_dust_density_binary(filepath, nbin, ncells)
-            self.written_files['dust_density.binp'] = filepath
-        else:
-            filepath = output_dir / 'dust_density.inp'
-            self._write_dust_density_ascii(filepath, nbin, ncells)
-            self.written_files['dust_density.inp'] = filepath
-        
-        logger.info(f"Wrote dust density file: {filepath}")
-    
-    def _write_dust_density_binary(
-        self,
-        filepath: Path,
-        nbin: int,
-        ncells: int,
-    ) -> None:
-        """Write binary dust density file.
-        
-        RADMC-3D expects data in (nsec, ncol, nrad) order for spherical grids.
-        DiskBridge stores fields in the canonical mesh.axis_names() order.
-        We reorder explicitly via Field.axis_order before writing.
-        """
+
+        ncells = int(np.prod(mesh.shape))
+        filepath = output_dir / 'dust_density.binp'
+
         with open(filepath, 'wb') as f:
             # Header: format_number, precision(8=double), ncells, nbin
-            header = np.array([1, 8, ncells, nbin], dtype=np.int64)
-            header.tofile(f)
-            
-            # Write density for each bin
+            np.array([1, 8, ncells, nbin], dtype=np.int64).tofile(f)
             for ibin in range(nbin):
                 bin_data = self.model.dust.bins[f"bin_{ibin}"]
-                rho_field = bin_data['density']  # Field object
-                rho_cgs = rho_field.data.to_base_units().magnitude
-
-                if self.model.mesh is None:
-                    raise ValueError("Model has no mesh defined")
-
-                if self.model.mesh.coord_system == 'spherical':
-                    rho_out = transpose_to_axis_order(
-                        np.asarray(rho_cgs),
-                        from_order=rho_field.axis_order,
-                        to_order=('phi', 'theta', 'r'),
-                    )
-                    rho_flat = np.ravel(rho_out)
-                elif self.model.mesh.coord_system == 'cartesian':
-                    rho_out = transpose_to_axis_order(
-                        np.asarray(rho_cgs),
-                        from_order=rho_field.axis_order,
-                        to_order=('x', 'y', 'z'),
-                    )
-                    rho_flat = np.ravel(rho_out, order='F')
-                else:
-                    raise ValueError(
-                        f"dust density writer supports spherical or cartesian only, got {self.model.mesh.coord_system}"
-                    )
-
+                rho_field = bin_data['density']
+                rho_cgs = np.asarray(rho_field.data.to_base_units().magnitude)
+                rho_flat = self.flatten_scalar_to_radmc_order(
+                    mesh,
+                    rho_cgs,
+                    axis_order=rho_field.axis_order,
+                )
                 rho_flat.astype(np.float64).tofile(f)
-    
-    def _write_dust_density_ascii(
-        self,
-        filepath: Path,
-        nbin: int,
-        ncells: int,
-    ) -> None:
-        """Write ASCII dust density file.
-        
-        RADMC-3D expects data in (nsec, ncol, nrad) order for spherical grids.
-        DiskBridge stores fields in the canonical mesh.axis_names() order.
-        We reorder explicitly via Field.axis_order before writing.
-        """
-        with open(filepath, 'w') as f:
-            # Header
-            f.write('1\n')  # Format number
-            f.write(f'{ncells}\n')
-            f.write(f'{nbin}\n')
-            
-            # Write density for each bin
-            for ibin in range(nbin):
-                bin_data = self.model.dust.bins[f"bin_{ibin}"]
-                rho_field = bin_data['density']  # Field object
-                rho_cgs = rho_field.data.to_base_units().magnitude
 
-                if self.model.mesh is None:
-                    raise ValueError("Model has no mesh defined")
-
-                if self.model.mesh.coord_system == 'spherical':
-                    rho_out = transpose_to_axis_order(
-                        np.asarray(rho_cgs),
-                        from_order=rho_field.axis_order,
-                        to_order=('phi', 'theta', 'r'),
-                    )
-                    rho_flat = np.ravel(rho_out)
-                elif self.model.mesh.coord_system == 'cartesian':
-                    rho_out = transpose_to_axis_order(
-                        np.asarray(rho_cgs),
-                        from_order=rho_field.axis_order,
-                        to_order=('x', 'y', 'z'),
-                    )
-                    rho_flat = np.ravel(rho_out, order='F')
-                else:
-                    raise ValueError(
-                        f"dust density writer supports spherical or cartesian only, got {self.model.mesh.coord_system}"
-                    )
-
-                for val in rho_flat:
-                    f.write(f'{val:13.6e}\n')
+        self.written_files['dust_density.binp'] = filepath
+        logger.info(f"Wrote dust density file: {filepath}")
     
     def write_dustopac(
         self,
@@ -682,11 +583,15 @@ class RadWriter:
         if threads is None:
             threads = int(self.params.nbcores)
         output_dir = self._get_output_dir(Path(output_dir), 'opacity')
-        wavelengths = Quantity(np.geomspace(
-            self.params.lambda_min.to('micron').magnitude,
-            self.params.lambda_max.to('micron').magnitude,
-            self.params.n_lambda,
-        ), 'micron')
+        wavelengths = Quantity(
+            build_wavelength_grid(
+                self.params.lambda_min,
+                self.params.lambda_max,
+                self.params.n_lambda,
+                spacing='log',
+            ),
+            'micron',
+        )
         paths = []
         for ibin in range(self.model.dust.nbin):
             dust_bin = self.model.dust.bins[f"bin_{ibin}"]
@@ -932,18 +837,6 @@ class RadWriter:
         i_total = np.maximum(i_total, 0.0)
         return i_total
 
-    def _read_wavelength_grid_from_file(self, filepath: Path) -> np.ndarray:
-        if not filepath.is_file():
-            raise FileNotFoundError(f"wavelength grid file not found: {filepath}")
-        with open(filepath, 'r') as f:
-            first = f.readline().strip()
-            try:
-                n = int(first)
-                vals = [float(f.readline().strip()) for _ in range(n)]
-            except ValueError:
-                raise RuntimeError("Invalid wavelength_micron.inp format")
-        return np.array(vals, dtype=float)
-
     def _external_source_content(
         self,
         output_dir: str | Path = '.',
@@ -962,7 +855,7 @@ class RadWriter:
         if not mmp83_file.exists():
             raise FileNotFoundError(f"Missing MMP83 IR table: {mmp83_file}")
         wav_file = output_dir / 'wavelength_micron.inp'
-        lam_um = self._read_wavelength_grid_from_file(wav_file)
+        lam_um = read_wavelength_file(wav_file)
         include_ir_background = bool(getattr(self.params, "external_ir_background", True))
         if np.max(lam_um) < 3000.0 and include_ir_background:
             raise ValueError(
@@ -1055,33 +948,20 @@ class RadWriter:
         self,
         temperature: Quantity,
         output_dir: str | Path = '.',
-        binary: bool = False,
     ) -> None:
-        """Write gas temperature to gas_temperature.inp or gas_temperature.binp.
-        
+        """Write binary gas temperature to ``gas_temperature.binp``.
+
         Parameters
         ----------
         temperature : Quantity
-            Gas temperature field in K, shape (nx, ny, nz)
-        output_dir : str or Path, optional
-            Directory to write file (default: '.')
-        binary : bool, optional
-            Write RADMC-3D binary format (default: False)
-            
-        Notes
-        -----
-        Writes gas_temperature for RADMC-3D line transfer.
-        Temperature should be in Kelvin.
-        
-        RADMC-3D expects cells in the same order as the grid.
-        For spherical grids, cells are ordered as (nsec, ncol, nrad) = (phi, theta, r).
-        DiskBridge stores fields in the canonical mesh.axis_names() order.
-        We reorder explicitly before writing.
+            Gas temperature field in K, matching ``model.mesh.shape``.
+        output_dir : str or pathlib.Path, optional
+            Directory to write file (default: '.').
         """
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        fpath = output_dir / ('gas_temperature.binp' if binary else 'gas_temperature.inp')
-        
+        fpath = output_dir / 'gas_temperature.binp'
+
         temp = np.asarray(temperature.to('K').magnitude)
 
         mesh = self.model.mesh
@@ -1089,24 +969,16 @@ class RadWriter:
             raise ValueError('Model has no mesh defined')
         temp_flat = self.flatten_scalar_to_radmc_order(mesh, temp)
         ncells = temp_flat.size
-        
+
         logger.info(
             f"Writing gas temperature to {fpath}: {ncells} cells, "
             f"T_range=[{temp.min():.1f}, {temp.max():.1f}] K"
         )
 
-        if binary:
-            with open(fpath, 'wb') as f:
-                header = np.array([1, 8, ncells], dtype=np.int64)
-                header.tofile(f)
-                temp_flat.astype(np.float64).tofile(f)
-        else:
-            with open(fpath, 'w') as f:
-                f.write('1\n')  # Format number
-                f.write(f'{ncells}\n')
-                for T in temp_flat:
-                    f.write(f'{T:.6e}\n')
-                
+        with open(fpath, 'wb') as f:
+            np.array([1, 8, ncells], dtype=np.int64).tofile(f)
+            temp_flat.astype(np.float64).tofile(f)
+
         self.written_files[fpath.name] = fpath
         logger.info(f"Wrote {fpath}")
 
@@ -1116,7 +988,7 @@ class RadWriter:
         output_dir: str | Path = '.',
         nspec: int = 1,
     ) -> None:
-        """Write dust temperature to dust_temperature.bdat.
+        """Write dust temperature to binary ``dust_temperature.bdat``.
 
         Parameters
         ----------
@@ -1164,46 +1036,8 @@ class RadWriter:
                 f"dust_temperature nspec mismatch: nspec={nspec_i}, temperature.shape[0]={int(temp.shape[0])}"
             )
 
-        if mesh.coord_system == 'spherical':
-            if temp.ndim == 3:
-                temp = transpose_to_axis_order(
-                    np.asarray(temp),
-                    from_order=mesh.axis_names(),
-                    to_order=('phi', 'theta', 'r'),
-                )
-                temp_flat = np.asarray(temp).flatten(order='C')
-            else:
-                temp_flat = None
-        elif mesh.coord_system == 'cartesian':
-            if temp.ndim == 3:
-                temp = transpose_to_axis_order(
-                    np.asarray(temp),
-                    from_order=mesh.axis_names(),
-                    to_order=('x', 'y', 'z'),
-                )
-                temp_flat = np.asarray(temp).flatten(order='F')
-            else:
-                temp_flat = None
-        else:
-            raise ValueError(f'Unsupported coordinate system: {mesh.coord_system}')
-
-        if temp.ndim == 3:
-            if temp_flat is None:
-                raise ValueError('Internal error: missing flattened temperature array')
-            ncells = int(temp_flat.size)
-        else:
-            if mesh.coord_system == 'spherical':
-                nr = len(mesh.axes['r'].centers)
-                ntheta = len(mesh.axes['theta'].centers)
-                nphi = len(mesh.axes['phi'].centers)
-                ncells = int(nr * ntheta * nphi)
-            elif mesh.coord_system == 'cartesian':
-                nx = len(mesh.axes['x'].centers)
-                ny = len(mesh.axes['y'].centers)
-                nz = len(mesh.axes['z'].centers)
-                ncells = int(nx * ny * nz)
-            else:
-                raise ValueError(f'Unsupported coordinate system: {mesh.coord_system}')
+        ncells = int(np.prod(mesh.shape))
+        species_arrays = (temp,) if temp.ndim == 3 else tuple(temp[ispec, ...] for ispec in range(nspec_i))
 
         logger.info(
             f"Writing dust temperature to {fpath}: {ncells} cells, nspec={nspec_i}, "
@@ -1212,43 +1046,14 @@ class RadWriter:
 
         # Write binary format: header [iformat=1, prec=8, ncells, nspec], then data
         with open(fpath, 'wb') as f:
-            # Write header: format=1, precision=8 (float64), ncells, nspec
-            header = np.array([1, 8, ncells, nspec_i], dtype=np.int64)
-            header.tofile(f)
-
-            # Write temperature data
-            if temp.ndim == 3:
-                if temp_flat is None:
-                    raise ValueError('Internal error: missing flattened temperature array')
-                temp_flat.astype(np.float64).tofile(f)
-            else:
-                # Write each species separately
-                for ispec in range(nspec_i):
-                    temp_s = temp[ispec, ...]
-
-                    if mesh.coord_system == 'spherical':
-                        temp_s = transpose_to_axis_order(
-                            np.asarray(temp_s),
-                            from_order=mesh.axis_names(),
-                            to_order=('phi', 'theta', 'r'),
-                        )
-                        temp_s_flat = np.asarray(temp_s).flatten(order='C')
-                    elif mesh.coord_system == 'cartesian':
-                        temp_s = transpose_to_axis_order(
-                            np.asarray(temp_s),
-                            from_order=mesh.axis_names(),
-                            to_order=('x', 'y', 'z'),
-                        )
-                        temp_s_flat = np.asarray(temp_s).flatten(order='F')
-                    else:
-                        raise ValueError(f'Unsupported coordinate system: {mesh.coord_system}')
-
-                    if int(temp_s_flat.size) != ncells:
-                        raise ValueError(
-                            f"dust_temperature ncells mismatch: got {int(temp_s_flat.size)}, expected {ncells}"
-                        )
-
-                    temp_s_flat.astype(np.float64).tofile(f)
+            np.array([1, 8, ncells, nspec_i], dtype=np.int64).tofile(f)
+            for temp_s in species_arrays:
+                temp_s_flat = self.flatten_scalar_to_radmc_order(mesh, temp_s)
+                if int(temp_s_flat.size) != ncells:
+                    raise ValueError(
+                        f"dust_temperature ncells mismatch: got {int(temp_s_flat.size)}, expected {ncells}"
+                    )
+                temp_s_flat.astype(np.float64).tofile(f)
 
         self.written_files[fpath.name] = fpath
         logger.info(f"Wrote {fpath}")
@@ -1258,8 +1063,8 @@ class RadWriter:
         molecule: str,
         number_density: Quantity,
         output_dir: str | Path = '.',
-        binary: bool = True,
     ) -> None:
+        """Write binary molecular number density to ``numberdens_<molecule>.binp``."""
         base_dir = Path(output_dir)
         output_dir = self._get_output_dir(base_dir, 'molecule')
 
@@ -1273,19 +1078,10 @@ class RadWriter:
         n_dens_flat = self.flatten_scalar_to_radmc_order(mesh, n_dens)
         ncells = int(n_dens_flat.size)
 
-        if binary:
-            fpath = output_dir / f'numberdens_{mol_lower}.binp'
-            with open(fpath, 'wb') as f:
-                header = np.array([1, 8, ncells], dtype=np.int64)
-                header.tofile(f)
-                n_dens_flat.astype(np.float64).tofile(f)
-        else:
-            fpath = output_dir / f'numberdens_{mol_lower}.inp'
-            with open(fpath, 'w') as f:
-                f.write('1\n')
-                f.write(f'{ncells}\n')
-                n_dens_flat.tofile(f, sep='\n')
-                f.write('\n')
+        fpath = output_dir / f'numberdens_{mol_lower}.binp'
+        with open(fpath, 'wb') as f:
+            np.array([1, 8, ncells], dtype=np.int64).tofile(f)
+            n_dens_flat.astype(np.float64).tofile(f)
 
         self.written_files[fpath.name] = fpath
         logger.info(f'Wrote {fpath}')
@@ -1341,9 +1137,8 @@ class RadWriter:
         vtheta: Optional[Quantity] = None,
         vphi: Optional[Quantity] = None,
         output_dir: str | Path = '.',
-        binary: bool = True,
     ) -> None:
-        """Write gas velocity to gas_velocity.binp or gas_velocity.inp.
+        """Write binary gas velocity to ``gas_velocity.binp``.
         
         Parameters
         ----------
@@ -1359,20 +1154,11 @@ class RadWriter:
             read from ``self.model.gas['vphi']``.
         output_dir : str or Path, optional
             Directory to write file (default: '.')
-        binary : bool, optional
-            Write binary format (default: True)
             
         Notes
         -----
-        Writes gas velocity in cm/s for RADMC-3D LTE line transfer. 
-        Binary format is recommended for large grids. Velocities should 
-        be in the same coordinate system as the grid (spherical, cylindrical, 
-        or Cartesian).
-        
-        RADMC-3D expects velocities in cell order matching the grid.
-        For spherical grids, cells are ordered as (nsec, ncol, nrad) = (phi, theta, r).
-        DiskBridge stores fields in the canonical mesh.axis_names() order.
-        We reorder explicitly before writing.
+        Writes binary gas velocity in cm/s for RADMC-3D line transfer.
+        Velocities are ordered in RADMC-3D cell order matching the grid.
         """
         if (
             isinstance(vr, (str, Path))
@@ -1431,28 +1217,12 @@ class RadWriter:
         )
         ncells = vectors.shape[0]
         
-        if binary:
-            fpath = output_dir / 'gas_velocity.binp'
-            logger.info(f"Writing gas velocity (binary) to {fpath}: {ncells} cells")
-            
-            with open(fpath, 'wb') as f:
-                # Write header: format, precision, ncells
-                np.array([1], dtype=np.int64).tofile(f)  # Format
-                np.array([8], dtype=np.int64).tofile(f)  # Precision (8 bytes for float64)
-                np.array([ncells], dtype=np.int64).tofile(f)  # Number of cells
-                
-                vectors.tofile(f)
-        else:
-            fpath = output_dir / 'gas_velocity.inp'
-            logger.info(f"Writing gas velocity (ASCII) to {fpath}: {ncells} cells")
-            
-            with open(fpath, 'w') as f:
-                f.write('1\n')  # Format number
-                f.write(f'{ncells}\n')
-                for i in range(ncells):
-                    f.write(
-                        f'{vectors[i, 0]:.6e} {vectors[i, 1]:.6e} {vectors[i, 2]:.6e}\n'
-                    )
+        fpath = output_dir / 'gas_velocity.binp'
+        logger.info(f"Writing gas velocity (binary) to {fpath}: {ncells} cells")
+        
+        with open(fpath, 'wb') as f:
+            np.array([1, 8, ncells], dtype=np.int64).tofile(f)
+            vectors.tofile(f)
         
         # Track the written file
         self.written_files[fpath.name] = fpath

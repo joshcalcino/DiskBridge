@@ -136,10 +136,8 @@ def get_gas_temperature(rad: 'RadModel') -> Optional[Quantity]:
 def write_gas_temperature(
     rad: 'RadModel',
     output_dir: Optional[Path] = None,
-    *,
-    binary: bool = True,
 ) -> Path:
-    """Write the current gas temperature field to RADMC-3D format."""
+    """Write the current gas temperature field to binary ``gas_temperature.binp``."""
     if output_dir is None:
         output_dir = rad.model_dir
 
@@ -153,6 +151,5 @@ def write_gas_temperature(
     else:
         output_path = base_dir
 
-    rad.writer.write_gas_temperature(tgas, output_dir=output_path, binary=binary)
-    suffix = "binp" if binary else "inp"
-    return output_path / f"gas_temperature.{suffix}"
+    rad.writer.write_gas_temperature(tgas, output_dir=output_path)
+    return output_path / "gas_temperature.binp"

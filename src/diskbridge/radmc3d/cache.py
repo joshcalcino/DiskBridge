@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING, Sequence, Optional, Any
 import numpy as np
 
 from diskbridge._logging import logger
+from diskbridge._params import parse_params
 from diskbridge.utils.serialization import jsonable
 from diskbridge.utils import sha256_array, sha256_file
-from .utils import _read_params_snapshot, _params_signature
+from .utils import _params_signature
 
 if TYPE_CHECKING:
     from diskbridge.model.mesh import Mesh
@@ -150,8 +151,8 @@ def check_cache_validity(
         return False
     
     try:
-        params_current = _read_params_snapshot(current_params_path)
-        params_saved = _read_params_snapshot(saved_params_path)
+        params_current = parse_params(current_params_path)
+        params_saved = parse_params(saved_params_path)
         
         sig_current = _params_signature(params_current, tuple(param_keys))
         sig_saved = _params_signature(params_saved, tuple(param_keys))
@@ -191,7 +192,7 @@ def find_cached_output(
     >>> output_dir = Path('radmc3d_outputs')
     >>> cached = find_cached_output(
     ...     output_dir,
-    ...     ['dust_temperature.bdat', 'dust_temperature.dat']
+    ...     ['dust_temperature.bdat']
     ... )
     """
     for candidate in candidate_files:
@@ -238,7 +239,7 @@ def should_use_cache(
     --------
     >>> use_cache, cached = should_use_cache(
     ...     output_dir=Path('radmc3d_outputs'),
-    ...     candidate_files=['mean_intensity.bout', 'mean_intensity.out'],
+    ...     candidate_files=['mean_intensity.bout'],
     ...     current_params_path=Path('params.txt'),
     ...     param_keys=['nphot_mono', 'uv_min', 'uv_max'],
     ...     force=False,

@@ -31,7 +31,14 @@ from .data import RadData
 from .cache import (build_mesh_cache_context, build_dust_opacity_cache_context,
                     should_use_cache, find_cached_output)
 from .run import SymlinkContext, run_radmc3d, organize_outputs, ensure_temperature_symlink
-from .wavelengths import build_mcmono_wavelengths, write_wavelength_file, validate_wavelength_array, check_wavelength_range
+from .utils import parse_radmc3d_inp, update_key_value_file
+from .wavelengths import (
+    build_mcmono_wavelengths,
+    check_wavelength_range,
+    read_wavelength_file,
+    validate_wavelength_array,
+    write_wavelength_file,
+)
 from .uv_products import (
     UV_PRODUCT_MERGED_FIELD_NAMES,
     compute_chi_broad,
@@ -239,7 +246,7 @@ class RadModel:
             'stars.inp', 'dustopac.inp',
             'dust_density.binp',
             'gas_velocity.binp',
-            'gas_temperature.*',
+            'gas_temperature.binp',
             'levelpop_*.dat',
             'radmc3d.inp', 'external_source.inp',
             'numberdens_*.binp',
@@ -270,51 +277,31 @@ class RadModel:
             desired_cntdump = int32_max
 
         try:
-            lines = radmc_inp_path.read_text().splitlines(True)
+            settings = parse_radmc3d_inp(radmc_inp_path)
         except Exception as e:
             raise RuntimeError(f"Failed to read {radmc_inp_path}: {e}")
 
-        updated_lines: list[str] = []
-        saw_cntdump = False
-
-        for line in lines:
-            stripped = line.strip()
-            if (not stripped) or stripped.startswith('#') or ('=' not in line):
-                updated_lines.append(line)
-                continue
-
-            name, value = line.split('=', 1)
-            key = name.strip()
-
-            if key != 'cntdump':
-                updated_lines.append(line)
-                continue
-
-            saw_cntdump = True
+        target_cntdump: Optional[int] = None
+        if 'cntdump' not in settings:
+            target_cntdump = desired_cntdump
+        else:
             try:
-                current = int(float(value.strip()))
+                current = int(float(settings['cntdump']))
             except Exception:
                 current = None
-
             if current is not None and current > int32_max:
                 logger.warning(
                     "cntdump too large; clamping to int32 max (%d)" % int32_max
                 )
-                updated_lines.append(f'cntdump = {int32_max}\n')
-            elif current is not None and current >= countwrite:
-                updated_lines.append(line)
-            else:
-                updated_lines.append(f'cntdump = {desired_cntdump}\n')
+                target_cntdump = int32_max
+            elif current is None or current < countwrite:
+                target_cntdump = desired_cntdump
 
-        if not saw_cntdump:
-            if updated_lines and not updated_lines[-1].endswith('\n'):
-                updated_lines[-1] = updated_lines[-1] + '\n'
-            updated_lines.append(f'cntdump = {desired_cntdump}\n')
-
-        try:
-            radmc_inp_path.write_text(''.join(updated_lines))
-        except Exception as e:
-            raise RuntimeError(f"Failed to update {radmc_inp_path}: {e}")
+        if target_cntdump is not None:
+            try:
+                update_key_value_file(radmc_inp_path, {'cntdump': str(target_cntdump)})
+            except Exception as e:
+                raise RuntimeError(f"Failed to update {radmc_inp_path}: {e}")
 
     def extract_shell_spectrum(
         self,
@@ -326,20 +313,12 @@ class RadModel:
         wl_path = mcmono_dir / 'mcmono_wavelength_micron.inp'
         if not wl_path.exists():
             raise FileNotFoundError(f"Missing mcmono wavelength file: {wl_path}")
+        wavelengths_um = read_wavelength_file(wl_path)
 
-        with open(wl_path, 'r') as f:
-            n = int(f.readline().strip())
-            wavelengths_um = np.array([float(f.readline().strip()) for _ in range(n)], dtype=float)
-
-        mean_candidates = [mcmono_dir / 'mean_intensity.bout']
-        mean_path = None
-        for p in mean_candidates:
-            if p.exists():
-                mean_path = p
-                break
-        if mean_path is None:
+        mean_path = mcmono_dir / 'mean_intensity.bout'
+        if not mean_path.exists():
             raise FileNotFoundError(
-                f"Missing mean intensity output in {mcmono_dir} (expected mean_intensity.bout or mean_intensity.out)"
+                f"Missing mean intensity output in {mcmono_dir} (expected mean_intensity.bout)"
             )
 
         _freq_hz, Jnu_flat = self.data.read_mean_intensity_file(mean_path)
@@ -493,37 +472,11 @@ class RadModel:
                 f"Missing required input file: {radmc_inp_path}. "
                 "Generate RADMC-3D inputs (including radmc3d.inp) before running mctherm/mcmono."
             )
-
         try:
-            lines = radmc_inp_path.read_text().splitlines(True)
-        except Exception as e:
-            raise RuntimeError(f"Failed to read {radmc_inp_path}: {e}")
-
-        pending = {str(k): int(v) for k, v in updates.items()}
-        updated_lines: list[str] = []
-
-        for line in lines:
-            stripped = line.strip()
-            if (not stripped) or stripped.startswith('#') or ('=' not in line):
-                updated_lines.append(line)
-                continue
-
-            name, _value = line.split('=', 1)
-            key = name.strip()
-            if key not in pending:
-                updated_lines.append(line)
-                continue
-
-            updated_lines.append(f'{key} = {pending.pop(key)}\n')
-
-        if pending:
-            if updated_lines and not updated_lines[-1].endswith('\n'):
-                updated_lines[-1] = updated_lines[-1] + '\n'
-            for key, val in pending.items():
-                updated_lines.append(f'{key} = {val}\n')
-
-        try:
-            radmc_inp_path.write_text(''.join(updated_lines))
+            update_key_value_file(
+                radmc_inp_path,
+                {str(k): str(int(v)) for k, v in updates.items()},
+            )
         except Exception as e:
             raise RuntimeError(f"Failed to update {radmc_inp_path}: {e}")
     
@@ -659,31 +612,6 @@ class RadModel:
         )
         return effective
 
-    def read_temperature(self, source: str = 'auto') -> Quantity:
-        """Read temperature from RADMC-3D output.
-        
-        Parameters
-        ----------
-        source : str, optional
-            Temperature source: 'auto', 'gas', or 'dust' (default: 'auto')
-            
-        Returns
-        -------
-        Quantity
-            Temperature field in Kelvin
-        """
-        if source == 'auto':
-            if (self.model_dir / 'gas_temperature.inp').exists():
-                return self.read_gas_temperature()
-            else:
-                return self.read_dust_temperature()
-        elif source == 'gas':
-            return self.read_gas_temperature()
-        elif source == 'dust':
-            return self.read_dust_temperature()
-        else:
-            raise ValueError(f"Invalid temperature source: {source}")
-    
     def compute_nH_from_model(self) -> Quantity:
         """Compute H nuclei number density from model gas density.
         
@@ -1252,29 +1180,14 @@ class RadModel:
             # base grid count, but UV product boundaries are appended exactly.
             extra_edges_um = uv_product_edges_from_specs(uv_specs) * 1.0e-3
 
-        if wavelengths_um is not None:
-            mcmono_lam_um = build_mcmono_wavelengths(
-                wavelength_source="uv",
-                wavelength_file=None,
-                uv_min_um=uv_min.to("micron").magnitude,
-                uv_max_um=uv_max.to("micron").magnitude,
-                n_wavelengths=n_wavelengths,
-                n_uv_enforce=0,
-                spacing="log",
-                provided_wavelengths=wavelengths_um,
-                extra_enforced_wavelengths_um=extra_edges_um,
-            )
-        else:
-            mcmono_lam_um = build_mcmono_wavelengths(
-                wavelength_source="uv",
-                wavelength_file=None,
-                uv_min_um=uv_min.to("micron").magnitude,
-                uv_max_um=uv_max.to("micron").magnitude,
-                n_wavelengths=n_wavelengths,
-                n_uv_enforce=0,
-                spacing="log",
-                extra_enforced_wavelengths_um=extra_edges_um,
-            )
+        mcmono_lam_um = build_mcmono_wavelengths(
+            uv_min_um=uv_min.to("micron").magnitude,
+            uv_max_um=uv_max.to("micron").magnitude,
+            n_wavelengths=n_wavelengths,
+            spacing="log",
+            provided_wavelengths=wavelengths_um,
+            extra_enforced_wavelengths_um=extra_edges_um,
+        )
 
         check_wavelength_range(
             mcmono_lam_um,
@@ -1289,7 +1202,7 @@ class RadModel:
         validate_wavelength_array(mcmono_lam_um, "mcmono wavelength grid")
         
         mcmono_wav_file = self.model_dir / 'mcmono_wavelength_micron.inp'
-        write_wavelength_file(mcmono_wav_file, mcmono_lam_um, file_format='mcmono')
+        write_wavelength_file(mcmono_wav_file, mcmono_lam_um)
     
     def _ensure_external_source_input(self) -> Optional[Path]:
         """Return the configured external-source input, writing it if absent."""

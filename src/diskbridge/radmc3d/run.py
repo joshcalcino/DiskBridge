@@ -6,15 +6,13 @@ RADMC-3D runs and executing RADMC-3D commands with proper logging.
 
 from __future__ import annotations
 from pathlib import Path
-import json
-from typing import Optional, Sequence, TYPE_CHECKING, Any
+from typing import Optional, Sequence, Any
+import os
 import shutil
 import datetime
 
-if TYPE_CHECKING:
-    from diskbridge.model.core import Model
-
 from diskbridge._logging import logger
+from .cache import write_cache_context
 from .utils import (
     create_radmc3d_symlinks,
     cleanup_symlink_paths,
@@ -93,6 +91,7 @@ def run_radmc3d(
     log_section: str,
     log_path: Optional[Path] = None,
     preserve_log: bool = False,
+    command_str: Optional[str] = None,
 ) -> tuple[int, str, str]:
     """Run RADMC-3D command with logging.
     
@@ -136,6 +135,7 @@ def run_radmc3d(
         model_dir,
         section=log_section,
         log_path=log_path,
+        command_str=command_str,
         preserve_existing=preserve_log,
     )
     
@@ -201,8 +201,7 @@ def organize_outputs(
             shutil.copy2(str(params_src), str(params_dst))
 
         if cache_context is not None:
-            ctx_path = output_dir / 'cache_context.json'
-            ctx_path.write_text(json.dumps(cache_context, sort_keys=True))
+            write_cache_context(output_dir, cache_context)
 
         readme = output_dir / 'README.txt'
         timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -237,14 +236,12 @@ def ensure_temperature_symlink(
     Path or None
         Path to created symlink, or None if temperature not found
     """
-    import os
-
     # Check if temperature already exists in model_dir
     dst_temp = model_dir / 'dust_temperature.bdat'
     if dst_temp.exists():
         return dst_temp
     
-    # Search for temperature file in candidate locations
+    # Search for temperature file in canonical output locations
     search_paths: list[Path] = [
         outputs_dir / 'temperature',
         outputs_dir,
@@ -296,49 +293,5 @@ def ensure_temperature_symlink(
         logger.debug(f"Created temperature symlink: {dst_temp} -> {src_temp}")
         return dst_temp
 
-    # As a last resort, search recursively within outputs_dir
-    pattern = 'dust_temperature.bdat'
-    try:
-        matches = list(outputs_dir.rglob(pattern))
-    except Exception:
-        matches = []
-    for src_temp in matches:
-        if (not src_temp.exists()) and (not src_temp.is_symlink()):
-            continue
-
-        if src_temp.is_symlink():
-            try:
-                resolved = src_temp.resolve(strict=True)
-            except Exception:
-                try:
-                    src_temp.unlink()
-                except Exception:
-                    pass
-                continue
-
-            if resolved == src_temp:
-                try:
-                    src_temp.unlink()
-                except Exception:
-                    pass
-                continue
-
-        src_resolved = src_temp.resolve()
-        dst_temp = model_dir / 'dust_temperature.bdat'
-
-        if dst_temp.is_symlink():
-            try:
-                if dst_temp.resolve() == src_resolved:
-                    return dst_temp
-            except Exception:
-                pass
-
-        if dst_temp.exists() or dst_temp.is_symlink():
-            dst_temp.unlink()
-
-        os.symlink(str(src_resolved), str(dst_temp))
-        logger.debug(f"Created temperature symlink: {dst_temp} -> {src_temp}")
-        return dst_temp
-    
     logger.warning("No dust_temperature.bdat file found for symlinking")
     return None

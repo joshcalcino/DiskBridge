@@ -109,16 +109,12 @@ def load_chemistry_outputs(
         "loaded_species": sorted(number_densities),
         "abundance_reference": "hydrogen_nuclei",
     }
-    for meta_path in (
-        output_dir / "chemistry_meta.json",
-        output_dir / "gow17_meta.json",
-    ):
-        if meta_path.exists():
-            with meta_path.open("r") as f:
-                saved_meta = json.load(f)
-            if isinstance(saved_meta, dict):
-                meta.update(saved_meta)
-            break
+    meta_path = output_dir / "chemistry_meta.json"
+    if meta_path.exists():
+        with meta_path.open("r") as f:
+            saved_meta = json.load(f)
+        if isinstance(saved_meta, dict):
+            meta.update(saved_meta)
 
     return ChemistryResult(
         abundances=abundances,
@@ -234,7 +230,7 @@ def run_chemistry(
         write_many(rad, result.number_densities, output_path)
 
     if write and getattr(rad, 'Tgas_gow17', None) is not None and not load_existing:
-        write_gas_temperature(rad, output_dir=output_path, binary=True)
+        write_gas_temperature(rad, output_dir=output_path)
 
     result.meta["loaded_from_cache"] = bool(loaded_from_cache or load_existing)
 
