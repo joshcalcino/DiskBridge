@@ -3,13 +3,12 @@
 from .config import NonLTELineTransferConfig, SpeciesLineConfig
 from .lines_inp import write_lines_inp
 from diskbridge.radmc3d.colliders import assert_lamda_collision_order, read_lamda_collision_order
-from .validation import validate_line_run
+from .validation import validate_external_population_run, validate_line_run
 from .staging import prepare_external_population_line_run, prepare_nonlte_line_run
 from .external_populations import (
     HealpixSEConfig,
     solve_and_write_healpix_levelpop,
 )
-from .external_validation import validate_external_population_run
 from .molecular_rates import MoleculeData, parse_lamda_molecule_file
 
 __all__ = [

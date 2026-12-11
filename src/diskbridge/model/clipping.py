@@ -82,7 +82,7 @@ def clip_model(
     z_min: Optional[Quantity] = None,
     z_max: Optional[Quantity] = None,
 ) -> "Model":
-    from .core import Model, SubModel
+    from .core import SubModel
     
     mesh0 = model.mesh
     if mesh0 is None:
@@ -127,25 +127,8 @@ def clip_model(
             attrs=field0.attrs,
         )
 
-    new = Model()
-    new.coord_system = mesh1.coord_system
-    new.variables = dict(model.variables)
-    new.compile_options = dict(model.compile_options)
-    new.macros = dict(model.macros)
-    new.mesh = mesh1
-    new.file_units = model.file_units
-    new.directory = model.directory
-    new.n_file = model.n_file
-    new.filename = model.filename
-
-    for attr in ("length_scale", "mass_scale", "time_scale", "velocity_scale"):
-        if hasattr(model, attr):
-            setattr(new, attr, getattr(model, attr))
-
+    new = model._clone_metadata(mesh1)
     new.gas = SubModel(new)
-    if getattr(model.gas, "_lazy", None):
-        for name in list(model.gas._lazy.keys()):
-            _ = model.gas[name]
     for name, field0 in list(model.gas.items()):
         new.gas_register(name, _slice_field(field0))
 

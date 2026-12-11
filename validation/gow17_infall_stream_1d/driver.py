@@ -960,7 +960,6 @@ def _run_one_density(cfg: InfallStream1DConfig, *, nH_cm3: float, out_dir: Path)
             "gow17_original_Tdust": f"{float(cfg.Tdust_const_K)} K",
         },
         "reltol": float(cfg.reltol),
-        "abstol0": float(cfg.abstol0),
         "mxsteps": int(cfg.mxsteps),
         "maxord": int(cfg.maxord),
         "tolfac": float(cfg.tolfac),

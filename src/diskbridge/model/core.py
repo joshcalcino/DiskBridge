@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Dict, Mapping, Optional, Tuple, Union, TYPE_CHECKING
 from pathlib import Path
 import numpy as np
@@ -124,49 +125,67 @@ class Model:
         # Velocity: V = L/T -> velocity_factor = length_factor / time_factor = sqrt(mass_factor / length_factor)
         velocity_factor = np.sqrt(mass_factor / length_factor)
         
-        # Apply rescaling only if at least one scale is provided
-        if length_scale is not None or mass_scale is not None:
-            # Rescale mesh coordinates
-            if self.mesh is not None:
-                self.mesh = self.mesh.rescale_length(length_factor)
-            
-            # Rescale gas fields
-            if self.gas is not None:
-                for name, field in list(self.gas.items()):
-                    new_data = field.data
-                    
-                    if 'density' in name or 'surface_density' in name:
-                        # Volume density: rho = M/L^3 -> scale by mass_factor/length_factor^3
-                        # Surface density: Sigma = M/L^2 -> scale by mass_factor/length_factor^2
-                        if 'surface' in name:
-                            new_data = field.data * (mass_factor / length_factor**2)
-                        else:
-                            new_data = field.data * (mass_factor / length_factor**3)
-                    
-                    elif name in ['vr', 'vphi', 'vz', 'vtheta']:
-                        # Velocity: V = L/T -> scale by sqrt(M/L)
-                        new_data = field.data * velocity_factor
-                    
-                    elif name == 'temperature':
-                        # Temperature: cutemp ~ M/L, so T -> T * (M/L)
-                        # When length increases, temperature decreases
-                        temp_factor = mass_factor / length_factor
-                        new_data = field.data * temp_factor
-                    
-                    # Replace field with rescaled version
-                    if new_data is not field.data:
-                        self.gas[name] = Field(
-                            data=new_data,
-                            quantity=field.quantity,
-                            axis_order=field.axis_order,
-                            attrs=field.attrs
-                        )
-            
-            # Store the scaling factors
-            self.length_scale = length_factor
-            self.mass_scale = mass_factor
-            self.time_scale = time_factor
-            self.velocity_scale = velocity_factor
+        # Store the scaling factors
+        self.length_scale = length_factor
+        self.mass_scale = mass_factor
+        self.time_scale = time_factor
+        self.velocity_scale = velocity_factor
+
+        if length_factor == 1.0 and mass_factor == 1.0:
+            return
+
+        # Rescale mesh coordinates
+        if self.mesh is not None:
+            self.mesh = self.mesh.rescale_length(length_factor)
+        
+        # Rescale gas fields
+        if self.gas is not None:
+            for name, field in list(self.gas.items()):
+                new_data = field.data
+                
+                if 'density' in name or 'surface_density' in name:
+                    # Volume density: rho = M/L^3 -> scale by mass_factor/length_factor^3
+                    # Surface density: Sigma = M/L^2 -> scale by mass_factor/length_factor^2
+                    if 'surface' in name:
+                        new_data = field.data * (mass_factor / length_factor**2)
+                    else:
+                        new_data = field.data * (mass_factor / length_factor**3)
+                
+                elif name in ['vr', 'vphi', 'vz', 'vtheta']:
+                    # Velocity: V = L/T -> scale by sqrt(M/L)
+                    new_data = field.data * velocity_factor
+                
+                elif name == 'temperature':
+                    # Temperature: cutemp ~ M/L, so T -> T * (M/L)
+                    # When length increases, temperature decreases
+                    temp_factor = mass_factor / length_factor
+                    new_data = field.data * temp_factor
+                
+                # Replace field with rescaled version
+                if new_data is not field.data:
+                    self.gas[name] = Field(
+                        data=new_data,
+                        quantity=field.quantity,
+                        axis_order=field.axis_order,
+                        attrs=field.attrs
+                    )
+
+    def _clone_metadata(self, mesh: Mesh) -> "Model":
+        """Create a new Model sharing this model's metadata and scales on ``mesh``."""
+        new = Model()
+        new.coord_system = mesh.coord_system
+        new.variables = deepcopy(self.variables)
+        new.compile_options = deepcopy(self.compile_options)
+        new.macros = deepcopy(self.macros)
+        new.mesh = mesh
+        new.file_units = self.file_units
+        new.directory = self.directory
+        new.n_file = self.n_file
+        new.filename = self.filename
+        for attr in ("length_scale", "mass_scale", "time_scale", "velocity_scale"):
+            if hasattr(self, attr):
+                setattr(new, attr, getattr(self, attr))
+        return new
 
     @classmethod
     def load(
@@ -507,21 +526,15 @@ def puff_up_model(
     zmax_over_H: float = 5.0,
 ) -> "Model":
     """Puff a 2D polar model to 3D spherical coordinates."""
-    new = Model()
-    new.coord_system = model.mesh.coord_system
-    new.variables = dict(model.variables)
-    new.compile_options = dict(model.compile_options)
-    new.macros = dict(model.macros)
-
     cs = model.mesh.coord_system
 
     if cs == "polar":
-        new.mesh = Mesh.polar(
+        new_mesh = Mesh.polar(
             r=Axis(edges=model.mesh.edges("r"), centers=model.mesh.centers("r")),
             phi=Axis(edges=model.mesh.edges("phi"), centers=model.mesh.centers("phi")),
         )
     elif cs == "spherical":
-        new.mesh = Mesh.spherical(
+        new_mesh = Mesh.spherical(
             r=Axis(edges=model.mesh.edges("r"), centers=model.mesh.centers("r")),
             theta=(
                 Axis(edges=model.mesh.edges("theta"), centers=model.mesh.centers("theta"))
@@ -532,11 +545,7 @@ def puff_up_model(
     else:
         raise ValueError(f"Unsupported coordinate system for puffing: {cs}")
 
-    new.file_units = model.file_units
-    new.directory = model.directory
-    new.n_file = model.n_file
-    new.filename = model.filename
-
+    new = model._clone_metadata(new_mesh)
     new.gas = SubModel(new)
     if getattr(model, "disk", None) is not None:
         from .disk import Disk

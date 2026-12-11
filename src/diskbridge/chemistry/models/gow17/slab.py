@@ -152,7 +152,7 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
 
     enable_co_phase = bool(cfg["enable_co_phase"])
     _warn_if_co_phase_settings_ignored(
-        cfg,
+        config,
         enable_co_phase=enable_co_phase,
         context=_MODEL_NAME,
     )
@@ -175,7 +175,6 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
     Zg = float(cfg["Zg"])
     Zd = float(cfg["Zd"])
     reltol = float(cfg["reltol"])
-    abstol0 = float(cfg["abstol0"])
     tolfac = float(cfg["tolfac"])
     tmin = _maybe_quantity_to_float(cfg["tmin"], "s")
     tmax = _maybe_quantity_to_float(cfg["tmax"], "s")
@@ -196,7 +195,7 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
         else 0.0
     )
 
-    abstol = _build_gow17_abstol(cfg, abstol0)
+    abstol = _build_gow17_abstol(cfg)
     abstol[I_E] = float(
         _cv_cold(
             np.asarray([0.1], dtype=np.float64),
@@ -392,7 +391,6 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
             "NH_min": float(NH_min),
             "NH_total": float(NH_total),
             "reltol": float(reltol),
-            "abstol0": float(abstol0),
             "n_fail": n_tevol_max,
             "max_status": int(np.max(reached_tevol_max)),
             "fail_idx_head": np.flatnonzero(reached_tevol_max.reshape(-1))[:20].tolist(),

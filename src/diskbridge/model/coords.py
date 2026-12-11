@@ -82,8 +82,8 @@ def cylindrical_from_spherical(
 
 def cartesian_from_spherical(
     r_grid: Quantity,
-    phi_grid: Quantity,
     theta_grid: Quantity,
+    phi_grid: Quantity,
 ) -> Tuple[Quantity, Quantity, Quantity]:
     """Convert spherical to Cartesian coordinates.
     
@@ -91,10 +91,10 @@ def cartesian_from_spherical(
     ----------
     r_grid : Quantity
         Spherical radial coordinate [length]
-    phi_grid : Quantity
-        Azimuthal angle [angle]
     theta_grid : Quantity
         Polar angle [angle]
+    phi_grid : Quantity
+        Azimuthal angle [angle]
         
     Returns
     -------

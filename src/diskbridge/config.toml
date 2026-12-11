@@ -90,7 +90,6 @@ L_geo_reduction = "percentile_20"
 L_geo_min = 1.0e10
 L_geo_max = 1.0e20
 reltol = 1.0e-4
-abstol0 = 1.0e-15
 tolfac = 10.0
 tmin = "3.16e10 s"
 tmax = "3.16e15 s"
@@ -129,9 +128,6 @@ mode = "computed"
 initial = "dust"
 Tgas_floor = "2.7 K"
 Tgas_ceiling = "1.0e5 K"
-max_thermal_iterations = 50
-thermal_rtol = 1.0e-3
-thermal_atol = "1.0e-3 K"
 
 [chemistry.gow17.tolerances]
 abstol_default = 1.0e-18

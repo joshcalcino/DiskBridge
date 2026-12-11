@@ -61,7 +61,7 @@ def _compute_disk_orientation(
 
     core_mask = (rho >= rho_core_min) & (r_grid <= r_max_for_axis)
 
-    x, y, z = cartesian_from_spherical(r_grid, phi_grid, theta_grid)
+    x, y, z = cartesian_from_spherical(r_grid, theta_grid, phi_grid)
     # Reuse the mesh-owned spherical basis conversion so disk masking and
     # line-transfer diagnostics cannot silently diverge in velocity geometry.
     vx, vy, vz = model.mesh.spherical_vector_components_to_cartesian(
@@ -104,7 +104,7 @@ def _transform_to_disk_frame(
     vtheta: Quantity,
     k_hat: np.ndarray,
 ) -> DiskFrameData:
-    x, y, z = cartesian_from_spherical(r_grid, phi_grid, theta_grid)
+    x, y, z = cartesian_from_spherical(r_grid, theta_grid, phi_grid)
     vx, vy, vz = mesh.spherical_vector_components_to_cartesian(
         vr,
         vtheta,

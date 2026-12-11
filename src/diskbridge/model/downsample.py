@@ -156,13 +156,7 @@ def downsample_model(
         axis: source_mesh.edges(axis)[0 : retained_slices_by_axis[axis].stop + 1]
         for axis in axis_names
     }
-    tmp_model = Model()
-    tmp_model.coord_system = model.coord_system
-    tmp_model.mesh = _make_mesh_like(source_mesh, tmp_edges)
-
-    # The temporary model is only used for its cell volumes over the retained
-    # source-region cells.
-    volumes = compute_cell_volumes(tmp_model)
+    volumes = compute_cell_volumes(_make_mesh_like(source_mesh, tmp_edges))
 
     density_arr: np.ndarray | None = None
     if "density" in model.gas:
@@ -171,16 +165,7 @@ def downsample_model(
             retained_indexer
         ]
 
-    out = Model()
-    out.coord_system = model.coord_system
-    out.variables = deepcopy(model.variables)
-    out.compile_options = deepcopy(model.compile_options)
-    out.macros = deepcopy(model.macros)
-    out.mesh = new_mesh
-    out.file_units = model.file_units
-    out.directory = model.directory
-    out.n_file = model.n_file
-    out.filename = model.filename
+    out = model._clone_metadata(new_mesh)
     out.gas = SubModel(out)
 
     from .dust import Dust

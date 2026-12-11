@@ -15,10 +15,6 @@ from diskbridge.model.core import Model, SubModel
 from diskbridge.model.dust import Dust
 from diskbridge.model.field import Field
 from diskbridge.model.mesh import Axis, Mesh
-from diskbridge.model.profiles import (
-    find_noise_aware_split,
-    paired_radial_uncertainty_metrics,
-)
 from diskbridge.radmc3d.data import (
     combine_mean_intensity_files,
     radial_shell_mean_intensity,
@@ -35,6 +31,8 @@ from diskbridge.radmc3d.segmented import (
     SegmentedRadRunner,
     _calibrate_inherited_spectrum,
     _clip_parent_temperature_to_child,
+    find_noise_aware_split,
+    paired_radial_uncertainty_metrics,
 )
 from diskbridge.radmc3d.uv_products import (
     UV_PRODUCT_MERGED_FIELD_NAMES,

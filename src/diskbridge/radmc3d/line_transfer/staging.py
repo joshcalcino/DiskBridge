@@ -6,12 +6,16 @@ import shutil
 
 import numpy as np
 from diskbridge.utils import sha256_file
+from diskbridge.radmc3d.data import read_radmc_binp_field
 from diskbridge.radmc3d.dustkappa_reader import read_dust_opacity_paths
 
 from .config import NonLTELineTransferConfig, SpeciesLineConfig
 from .lines_inp import normalize_collider_name, write_lines_inp
-from .validation import validate_line_run, write_line_radmc3d_inp
-from .external_validation import validate_external_population_run
+from .validation import (
+    validate_external_population_run,
+    validate_line_run,
+    write_line_radmc3d_inp,
+)
 from diskbridge.radmc3d.colliders import (
     gow17_lamda_colliders,
     install_validated_molecule_file,
@@ -75,6 +79,82 @@ def _stage_required_one(
     return _link_or_copy(src, dst, copy_mode=copy_mode)
 
 
+def _resolve_input_dirs(
+    source_inputs_dir: str | Path,
+    chemistry_inputs_dir: str | Path | None,
+) -> tuple[Path, Path, Path, Path]:
+    source_inputs = Path(source_inputs_dir)
+    if not source_inputs.exists():
+        raise FileNotFoundError(f"source_inputs_dir does not exist: {source_inputs}")
+    chemistry_inputs = (
+        Path(chemistry_inputs_dir) if chemistry_inputs_dir is not None else source_inputs
+    )
+    if not chemistry_inputs.exists():
+        raise FileNotFoundError(
+            f"chemistry_inputs_dir does not exist: {chemistry_inputs}"
+        )
+    source_run = (
+        source_inputs.parent if source_inputs.name == "radmc3d_inputs" else source_inputs
+    )
+    return source_inputs, chemistry_inputs, source_run, source_run / "radmc3d_outputs"
+
+
+def _prepare_work_dirs(
+    work_dir: str | Path,
+    *,
+    exist_ok: bool,
+    work_exists_label: str,
+) -> tuple[Path, Path, Path]:
+    work = Path(work_dir)
+    if work.exists() and not exist_ok:
+        raise FileExistsError(f"{work_exists_label} already exists: {work}")
+    work_inputs = work / "radmc3d_inputs"
+    work_outputs = work / "radmc3d_outputs"
+    work_inputs.mkdir(parents=True, exist_ok=True)
+    work_outputs.mkdir(parents=True, exist_ok=True)
+    return work, work_inputs, work_outputs
+
+
+def _stage_dust_opacities_and_temperature(
+    source_inputs: Path,
+    source_outputs: Path,
+    source_run: Path,
+    work_inputs: Path,
+    work_outputs: Path,
+    *,
+    copy_mode: str,
+) -> dict[str, str]:
+    staged: dict[str, str] = {}
+    if (source_inputs / "dustopac.inp").is_file():
+        for opac in read_dust_opacity_paths(source_inputs):
+            staged[opac.name] = str(
+                _link_or_copy(opac, work_inputs / opac.name, copy_mode=copy_mode)
+            )
+    dust_temp = _first_existing(
+        [
+            source_outputs / "temperature" / "dust_temperature.bdat",
+            source_outputs / "dust_temperature.bdat",
+            source_inputs / "dust_temperature.bdat",
+            source_run / "dust_temperature.bdat",
+        ]
+    )
+    if dust_temp is not None:
+        staged[dust_temp.name] = str(
+            _link_or_copy(
+                dust_temp,
+                work_outputs / "dust_temperature.bdat",
+                copy_mode=copy_mode,
+            )
+        )
+    return staged
+
+
+def _copy_base_radmc3d_inp(source_inputs: Path, work_inputs: Path) -> None:
+    radmc3d_src = source_inputs / "radmc3d.inp"
+    if radmc3d_src.exists():
+        _link_or_copy(radmc3d_src, work_inputs / "radmc3d.inp", copy_mode="copy")
+
+
 def _stage_clipped_gas_temperature(
     src: Path,
     dst: Path,
@@ -87,19 +167,13 @@ def _stage_clipped_gas_temperature(
     if dst.exists() or dst.is_symlink():
         dst.unlink()
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(src, "rb") as f:
-        header = np.fromfile(f, dtype=np.int64, count=3)
-        if header.size != 3:
-            raise ValueError(f"gas temperature file has an incomplete binary header: {src}")
-        if int(header[1]) != 8:
-            raise ValueError(f"gas temperature clipping requires float64 data: {src}")
-        data = np.fromfile(f, dtype=np.float64)
+    data, ncells = read_radmc_binp_field(src, components=1)
     before_min = float(np.nanmin(data)) if data.size else float("nan")
     before_max = float(np.nanmax(data)) if data.size else float("nan")
     clipped = np.clip(data, float(tmin), float(tmax))
     n_clipped = int(np.count_nonzero(clipped != data))
     with open(dst, "wb") as f:
-        header.astype(np.int64).tofile(f)
+        np.array([1, 8, ncells], dtype=np.int64).tofile(f)
         clipped.astype(np.float64).tofile(f)
     return {
         "source": str(src),
@@ -123,23 +197,15 @@ def prepare_nonlte_line_run(
     exist_ok: bool = False,
 ) -> Path:
     """Create and validate an isolated RADMC-3D non-LTE line-transfer work dir."""
-
-    source_inputs = Path(source_inputs_dir)
-    if not source_inputs.exists():
-        raise FileNotFoundError(f"source_inputs_dir does not exist: {source_inputs}")
-    chemistry_inputs = Path(chemistry_inputs_dir) if chemistry_inputs_dir is not None else source_inputs
-    if not chemistry_inputs.exists():
-        raise FileNotFoundError(f"chemistry_inputs_dir does not exist: {chemistry_inputs}")
-    source_run = source_inputs.parent if source_inputs.name == "radmc3d_inputs" else source_inputs
-    source_outputs = source_run / "radmc3d_outputs"
-
-    work = Path(work_dir)
-    if work.exists() and not exist_ok:
-        raise FileExistsError(f"line-transfer work directory already exists: {work}")
-    work_inputs = work / "radmc3d_inputs"
-    work_outputs = work / "radmc3d_outputs"
-    work_inputs.mkdir(parents=True, exist_ok=True)
-    work_outputs.mkdir(parents=True, exist_ok=True)
+    source_inputs, chemistry_inputs, source_run, source_outputs = _resolve_input_dirs(
+        source_inputs_dir,
+        chemistry_inputs_dir,
+    )
+    work, work_inputs, work_outputs = _prepare_work_dirs(
+        work_dir,
+        exist_ok=exist_ok,
+        work_exists_label="line-transfer work directory",
+    )
 
     species = str(species_config.species).lower()
     colliders = [normalize_collider_name(c) for c in species_config.colliders]
@@ -195,40 +261,25 @@ def prepare_nonlte_line_run(
             )
             staged["gas_temperature.binp"] = str(work_inputs / "gas_temperature.binp")
 
-    for opac in (read_dust_opacity_paths(source_inputs)
-                 if (source_inputs / "dustopac.inp").is_file() else []):
-        staged[opac.name] = str(_link_or_copy(opac, work_inputs / opac.name, copy_mode=copy_mode))
-
-    dust_temp = _first_existing(
-        [
-            source_outputs / "temperature" / "dust_temperature.bdat",
-            source_outputs / "dust_temperature.bdat",
-            source_inputs / "dust_temperature.bdat",
-            source_run / "dust_temperature.bdat",
-        ]
-    )
-    if dust_temp is not None:
-        staged[dust_temp.name] = str(
-            _link_or_copy(dust_temp, work_outputs / "dust_temperature.bdat", copy_mode=copy_mode)
+    staged.update(
+        _stage_dust_opacities_and_temperature(
+            source_inputs,
+            source_outputs,
+            source_run,
+            work_inputs,
+            work_outputs,
+            copy_mode=copy_mode,
         )
-
-    _stage_required_one(
-        [
-            chemistry_inputs / f"numberdens_{species}.binp",
-            source_inputs / f"numberdens_{species}.binp",
-        ],
-        work_inputs,
-        label=f"numberdens_{species}",
-        copy_mode=copy_mode,
     )
-    for collider in colliders:
+
+    for species_name in (species, *colliders):
         _stage_required_one(
             [
-                chemistry_inputs / f"numberdens_{collider}.binp",
-                source_inputs / f"numberdens_{collider}.binp",
+                chemistry_inputs / f"numberdens_{species_name}.binp",
+                source_inputs / f"numberdens_{species_name}.binp",
             ],
             work_inputs,
-            label=f"numberdens_{collider}",
+            label=f"numberdens_{species_name}",
             copy_mode=copy_mode,
         )
 
@@ -237,9 +288,7 @@ def prepare_nonlte_line_run(
         inputs_dir=work_inputs,
     )
 
-    radmc3d_src = source_inputs / "radmc3d.inp"
-    if radmc3d_src.exists():
-        _link_or_copy(radmc3d_src, work_inputs / "radmc3d.inp", copy_mode="copy")
+    _copy_base_radmc3d_inp(source_inputs, work_inputs)
     write_line_radmc3d_inp(
         work_inputs / "radmc3d.inp",
         line_mode=species_config.line_mode,
@@ -290,18 +339,11 @@ def prepare_external_population_line_run(
     The molecule file is copied from DiskBridge's installed LAMDA snapshot and
     must match the hash recorded by the population solve.
     """
-
     species = str(species).lower().strip()
-    source_inputs = Path(source_inputs_dir)
-    if not source_inputs.exists():
-        raise FileNotFoundError(f"source_inputs_dir does not exist: {source_inputs}")
-    chemistry_inputs = (
-        Path(chemistry_inputs_dir) if chemistry_inputs_dir is not None else source_inputs
+    source_inputs, chemistry_inputs, source_run, source_outputs = _resolve_input_dirs(
+        source_inputs_dir,
+        chemistry_inputs_dir,
     )
-    if not chemistry_inputs.exists():
-        raise FileNotFoundError(
-            f"chemistry_inputs_dir does not exist: {chemistry_inputs}"
-        )
     levelpop_file = Path(levelpop_file)
     if not levelpop_file.exists():
         raise FileNotFoundError(f"levelpop file does not exist: {levelpop_file}")
@@ -336,13 +378,11 @@ def prepare_external_population_line_run(
                 f"{levelpop_file} != {expected_levelpop}"
             )
 
-    work = Path(work_dir)
-    if work.exists() and not exist_ok:
-        raise FileExistsError(f"work_dir already exists: {work}")
-    work_inputs = work / "radmc3d_inputs"
-    work_outputs = work / "radmc3d_outputs"
-    work_inputs.mkdir(parents=True, exist_ok=True)
-    work_outputs.mkdir(parents=True, exist_ok=True)
+    work, work_inputs, work_outputs = _prepare_work_dirs(
+        work_dir,
+        exist_ok=exist_ok,
+        work_exists_label="work_dir",
+    )
 
     staged: dict[str, str] = {}
     for name in ("amr_grid.inp", "wavelength_micron.inp"):
@@ -362,32 +402,16 @@ def prepare_external_population_line_run(
             copy_mode=copy_mode,
         )
     )
-    for opac in (read_dust_opacity_paths(source_inputs)
-                 if (source_inputs / "dustopac.inp").is_file() else []):
-        staged[opac.name] = str(
-            _link_or_copy(opac, work_inputs / opac.name, copy_mode=copy_mode)
+    staged.update(
+        _stage_dust_opacities_and_temperature(
+            source_inputs,
+            source_outputs,
+            source_run,
+            work_inputs,
+            work_outputs,
+            copy_mode=copy_mode,
         )
-
-    source_run = (
-        source_inputs.parent if source_inputs.name == "radmc3d_inputs" else source_inputs
     )
-    source_outputs = source_run / "radmc3d_outputs"
-    dust_temp = _first_existing(
-        [
-            source_outputs / "temperature" / "dust_temperature.bdat",
-            source_outputs / "dust_temperature.bdat",
-            source_inputs / "dust_temperature.bdat",
-            source_run / "dust_temperature.bdat",
-        ]
-    )
-    if dust_temp is not None:
-        staged[dust_temp.name] = str(
-            _link_or_copy(
-                dust_temp,
-                work_outputs / "dust_temperature.bdat",
-                copy_mode=copy_mode,
-            )
-        )
 
     for name in (
         f"numberdens_{species}.binp",
@@ -402,16 +426,14 @@ def prepare_external_population_line_run(
             copy_mode=copy_mode,
         )
         staged[name] = str(dst)
+
+    staged_gas_velocity_sha256 = sha256_file(work_inputs / "gas_velocity.binp")
     expected_gas_velocity_sha256 = solver_manifest.get("gas_velocity_sha256")
-    if expected_gas_velocity_sha256:
-        staged_gas_velocity_sha256 = sha256_file(work_inputs / "gas_velocity.binp")
-        if staged_gas_velocity_sha256 != expected_gas_velocity_sha256:
-            raise ValueError(
-                "Staged gas_velocity.binp does not match the velocity field used "
-                "by the external population solver."
-            )
-    else:
-        staged_gas_velocity_sha256 = sha256_file(work_inputs / "gas_velocity.binp")
+    if expected_gas_velocity_sha256 and staged_gas_velocity_sha256 != expected_gas_velocity_sha256:
+        raise ValueError(
+            "Staged gas_velocity.binp does not match the velocity field used "
+            "by the external population solver."
+        )
 
     expected_molecule_sha256 = solver_manifest.get("molecule_sha256")
     if not expected_molecule_sha256:
@@ -444,9 +466,7 @@ def prepare_external_population_line_run(
     )
     staged[solver_manifest_dst.name] = str(solver_manifest_dst)
 
-    radmc3d_src = source_inputs / "radmc3d.inp"
-    if radmc3d_src.exists():
-        _link_or_copy(radmc3d_src, work_inputs / "radmc3d.inp", copy_mode="copy")
+    _copy_base_radmc3d_inp(source_inputs, work_inputs)
     line_config = SpeciesLineConfig(species=species, line_mode=50, colliders=[])
     write_line_radmc3d_inp(
         work_inputs / "radmc3d.inp",
@@ -480,6 +500,7 @@ def prepare_external_population_line_run(
         work,
         species=species,
         allow_unconverged=allow_unconverged,
+        gas_velocity_sha256=staged_gas_velocity_sha256,
     )
     manifest["validation"] = validation
     (work / "external_levelpop_staging.json").write_text(

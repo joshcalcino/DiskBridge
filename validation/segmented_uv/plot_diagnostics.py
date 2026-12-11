@@ -17,10 +17,10 @@ from diskbridge.model.mesh import Axis, Mesh
 from diskbridge.model.profiles import (
     compute_cell_volumes,
     compute_volume_weighted_mean_radial_profile,
-    weighted_quantile,
 )
 from diskbridge.model.utils import field_data_as_order
 from diskbridge.radmc3d import RadModel
+from diskbridge.radmc3d.segmented import weighted_quantile
 from diskbridge.radmc3d.uv_products import uv_product_specs_from_config
 
 

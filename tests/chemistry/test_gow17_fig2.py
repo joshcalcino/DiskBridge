@@ -147,7 +147,6 @@ def run_gow17_slab_equilibrium(
         "gradv": 9.0e-14,
         "Leff_CO_max": 3.0e20,
         "reltol": float(reltol),
-        "abstol0": 1.0e-9,
         "mxsteps": 5000000,
         "maxord": 3,
         "tolfac": 10.0,

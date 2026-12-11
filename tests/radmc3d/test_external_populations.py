@@ -17,7 +17,7 @@ from diskbridge.radmc3d.line_transfer.escape_healpix import (
     _beta_of_tau,
     compute_escape_probabilities_healpix,
 )
-from diskbridge.radmc3d.line_transfer.external_validation import (
+from diskbridge.radmc3d.line_transfer.validation import (
     validate_external_population_run,
 )
 from diskbridge.radmc3d.writer import RadWriter

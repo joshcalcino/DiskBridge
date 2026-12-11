@@ -677,7 +677,7 @@ def _run_radmc3d_transport(*, cfg: ValidationConfig, rad: RadModel, model_dir: P
                 nphot_scat=int(new_params.nphot_scat),
                 setthreads=int(new_params.nbcores),
             )
-            rad.writer.write_dust_density(model_dir, binary=True)
+            rad.writer.write_dust_density(model_dir)
             rad.writer.write_dustopac(model_dir, scattering_mode=int(new_params.scat_mode))
             rad.writer.compute_and_write_dust_opacities(
                 model_dir,

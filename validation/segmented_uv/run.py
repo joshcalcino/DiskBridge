@@ -173,12 +173,9 @@ def main() -> int:
         else int(p.uv_n_wavelengths)
     )
     mcmono_wav_um_use = build_mcmono_wavelengths(
-        wavelength_source="uv",
-        wavelength_file=None,
         uv_min_um=float(uv_min.to("micron").magnitude),
         uv_max_um=float(uv_max.to("micron").magnitude),
         n_wavelengths=n_wavelengths,
-        n_uv_enforce=0,
         spacing=args.mcmono_wavelength_spacing,
         extra_enforced_wavelengths_um=product_edges_um,
     )

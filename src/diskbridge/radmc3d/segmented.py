@@ -20,12 +20,7 @@ from diskbridge.model.clipping import ClipIndexer, compute_clip_indexer
 from diskbridge.utils.serialization import jsonable
 from diskbridge.utils import sha256_file
 
-from diskbridge.model.profiles import (
-    compute_cell_volumes,
-    find_noise_aware_split,
-    paired_radial_uncertainty_metrics,
-    weighted_quantile,
-)
+from diskbridge.model.profiles import compute_cell_volumes
 from diskbridge.chemistry.shielding.angular_uv_weights import compute_star_uv_source_strength
 from diskbridge.radmc3d.uv_products import (
     UV_PRODUCT_MERGED_FIELD_NAMES,
@@ -39,7 +34,12 @@ from diskbridge.radmc3d.uv_products import (
 )
 from diskbridge.radmc3d.cache import build_dust_opacity_cache_context, build_mesh_cache_context
 from .wavelengths import build_mcmono_wavelengths
-from .data import combine_mean_intensity_files, radial_shell_mean_intensity
+from .data import (
+    combine_mean_intensity_files,
+    radial_shell_mean_intensity,
+    validate_mean_intensity_binary,
+    validate_temperature_binary,
+)
 from .dustkappa_reader import read_dust_opacity_paths
 
 
@@ -65,67 +65,201 @@ _SEGMENTED_RT_INPUT_NAMES = (
 )
 
 
-def _validate_temperature_binary(
-    path: Path,
-    *,
-    expected_ncells: int,
-    expected_nspec: int,
-) -> None:
-    """Validate a binary RADMC-3D dust-temperature header and file size."""
-    with path.open("rb") as handle:
-        header = np.fromfile(handle, dtype=np.int64, count=4)
-    if header.size != 4:
-        raise ValueError(f"Incomplete dust-temperature header: {path}")
-    if int(header[0]) != 1 or int(header[1]) not in {4, 8}:
-        raise ValueError(f"Unsupported dust-temperature binary header: {path}")
-    if int(header[2]) != int(expected_ncells):
-        raise ValueError(
-            f"Dust-temperature cell count mismatch in {path}: "
-            f"{int(header[2])} != {int(expected_ncells)}"
-        )
-    if int(header[3]) != int(expected_nspec):
-        raise ValueError(
-            f"Dust-temperature species count mismatch in {path}: "
-            f"{int(header[3])} != {int(expected_nspec)}"
-        )
-    expected_size = 32 + int(header[1]) * int(header[2]) * int(header[3])
-    if path.stat().st_size != expected_size:
-        raise ValueError(
-            f"Incomplete dust-temperature payload in {path}: "
-            f"{path.stat().st_size} bytes != {expected_size}"
-        )
+def weighted_quantile(values: np.ndarray, weights: np.ndarray, quantile: float) -> float:
+    """Return a weighted quantile of non-NaN values.
+
+    Parameters
+    ----------
+    values, weights : ndarray
+        Matching one-dimensional samples and non-negative weights.
+    quantile : float
+        Requested quantile in ``[0, 1]``.
+
+    Returns
+    -------
+    float
+        Weighted quantile.
+    """
+    values = np.asarray(values, dtype=np.float64).ravel()
+    weights = np.asarray(weights, dtype=np.float64).ravel()
+    if values.shape != weights.shape:
+        raise ValueError("values and weights must have matching shapes")
+    if not 0.0 <= float(quantile) <= 1.0:
+        raise ValueError("quantile must be in [0, 1]")
+    valid = ~np.isnan(values) & np.isfinite(weights) & (weights > 0.0)
+    if not np.any(valid):
+        return float("nan")
+    values = values[valid]
+    weights = weights[valid]
+    order = np.argsort(values)
+    values = values[order]
+    weights = weights[order]
+    cumulative = np.cumsum(weights)
+    target = float(quantile) * float(cumulative[-1])
+    return float(values[min(np.searchsorted(cumulative, target, side="left"), values.size - 1)])
 
 
-def _validate_mean_intensity_binary(
-    path: Path,
+def paired_radial_uncertainty_metrics(
+    first: np.ndarray,
+    second: np.ndarray,
+    volumes: np.ndarray,
     *,
-    expected_ncells: int,
-    expected_nwavelengths: int,
-) -> None:
-    """Validate a binary RADMC-3D mean-intensity header and file size."""
-    with path.open("rb") as handle:
-        header = np.fromfile(handle, dtype=np.int64, count=4)
-    if header.size != 4:
-        raise ValueError(f"Incomplete mean-intensity header: {path}")
-    if int(header[0]) != 2 or int(header[1]) not in {4, 8}:
-        raise ValueError(f"Unsupported mean-intensity binary header: {path}")
-    if int(header[2]) != int(expected_ncells):
-        raise ValueError(
-            f"Mean-intensity cell count mismatch in {path}: "
-            f"{int(header[2])} != {int(expected_ncells)}"
+    first_weight: float = 0.5,
+    tolerance: float = 0.01,
+) -> dict[str, np.ndarray]:
+    """Measure paired-estimator uncertainty in each spherical radial shell.
+
+    Parameters
+    ----------
+    first, second : ndarray
+        Independent scalar estimators with shape ``(nr, ntheta, nphi)``.
+    volumes : ndarray
+        Cell volumes with the same shape.
+    first_weight : float, optional
+        Packet-count weight assigned to ``first``. The uncertainty assumes
+        the weights are proportional to the two independent packet counts.
+    tolerance : float, optional
+        Fractional uncertainty used for the reported failing volume fraction.
+
+    Returns
+    -------
+    dict
+        Weighted mean, shell-mean uncertainty, P99 and maximum cell
+        uncertainty, and failing volume fraction versus radius.
+    """
+    first = np.asarray(first, dtype=np.float64)
+    second = np.asarray(second, dtype=np.float64)
+    volumes = np.asarray(volumes, dtype=np.float64)
+    if first.shape != second.shape or first.shape != volumes.shape or first.ndim != 3:
+        raise ValueError("paired fields and volumes must have matching 3-D shapes")
+    if not np.all(np.isfinite(first)) or not np.all(np.isfinite(second)):
+        raise ValueError("paired fields must contain only finite values")
+    weight1 = float(first_weight)
+    if not 0.0 <= weight1 <= 1.0:
+        raise ValueError("first_weight must be in [0, 1]")
+    weight2 = 1.0 - weight1
+    mean = weight1 * first + weight2 * second
+    sigma_factor = np.sqrt(weight1 * weight2)
+    sigma = sigma_factor * np.abs(first - second)
+    denominator = np.abs(mean)
+    cell_fractional = np.divide(
+        sigma,
+        denominator,
+        out=np.where(sigma == 0.0, 0.0, np.inf),
+        where=denominator > 0.0,
+    )
+
+    nr = first.shape[0]
+    shell_mean = np.empty(nr, dtype=np.float64)
+    shell_fractional = np.empty(nr, dtype=np.float64)
+    p99 = np.empty(nr, dtype=np.float64)
+    maximum = np.empty(nr, dtype=np.float64)
+    maximum_flat_index = np.empty(nr, dtype=np.int64)
+    failing_fraction = np.empty(nr, dtype=np.float64)
+    for ir in range(nr):
+        shell_weights = volumes[ir].ravel()
+        total_weight = float(np.sum(shell_weights))
+        if total_weight <= 0.0:
+            raise ValueError(f"Non-positive volume sum at radial index {ir}")
+        first_mean = float(np.sum(first[ir].ravel() * shell_weights) / total_weight)
+        second_mean = float(np.sum(second[ir].ravel() * shell_weights) / total_weight)
+        shell_mean[ir] = weight1 * first_mean + weight2 * second_mean
+        shell_sigma = sigma_factor * abs(first_mean - second_mean)
+        shell_fractional[ir] = (
+            shell_sigma / abs(shell_mean[ir])
+            if shell_mean[ir] != 0.0
+            else (0.0 if shell_sigma == 0.0 else np.inf)
         )
-    if int(header[3]) != int(expected_nwavelengths):
-        raise ValueError(
-            f"Mean-intensity wavelength count mismatch in {path}: "
-            f"{int(header[3])} != {int(expected_nwavelengths)}"
+        shell_cell_fractional = cell_fractional[ir].ravel()
+        p99[ir] = weighted_quantile(shell_cell_fractional, shell_weights, 0.99)
+        maximum[ir] = float(np.nanmax(shell_cell_fractional))
+        maximum_flat_index[ir] = int(np.nanargmax(shell_cell_fractional))
+        failing_fraction[ir] = float(
+            np.sum(shell_weights[shell_cell_fractional > float(tolerance)]) / total_weight
         )
-    nwavelengths = int(header[3])
-    expected_size = 32 + 8 * nwavelengths + int(header[1]) * int(header[2]) * nwavelengths
-    if path.stat().st_size != expected_size:
-        raise ValueError(
-            f"Incomplete mean-intensity payload in {path}: "
-            f"{path.stat().st_size} bytes != {expected_size}"
-        )
+
+    return {
+        "mean": mean,
+        "sigma": sigma,
+        "shell_mean": shell_mean,
+        "shell_fractional": shell_fractional,
+        "cell_fractional_p99": p99,
+        "cell_fractional_max": maximum,
+        "cell_fractional_max_flat_index": maximum_flat_index,
+        "failing_volume_fraction": failing_fraction,
+    }
+
+
+def find_noise_aware_split(
+    r_edges_au: np.ndarray,
+    reliable_shells: np.ndarray,
+    stellar_fraction_profiles: np.ndarray,
+    *,
+    stellar_fraction_threshold: float,
+    r_clip_min_au: float,
+) -> tuple[float, dict]:
+    """Select a one-shell-overlap boundary from UV quality diagnostics.
+
+    Parameters
+    ----------
+    r_edges_au : ndarray
+        Radial cell edges with length ``nr + 1``.
+    reliable_shells : ndarray
+        Boolean radial mask satisfying all paired-estimator requirements.
+    stellar_fraction_profiles : ndarray
+        Shell-mean stellar screening fractions with shape ``(nproduct, nr)``.
+    stellar_fraction_threshold : float
+        Maximum allowed stellar fraction in source and comparison shells.
+    r_clip_min_au : float
+        Minimum permitted child outer radius.
+
+    Returns
+    -------
+    r_split_au, info : tuple
+        Child outer edge and explicit source/comparison shell indices.
+
+    Raises
+    ------
+    ValueError
+        If no inner shell needs refinement or no valid two-shell boundary exists.
+    """
+    edges = np.asarray(r_edges_au, dtype=np.float64)
+    reliable = np.asarray(reliable_shells, dtype=bool)
+    stellar = np.asarray(stellar_fraction_profiles, dtype=np.float64)
+    nr = reliable.size
+    if edges.shape != (nr + 1,):
+        raise ValueError("r_edges_au must have one more entry than reliable_shells")
+    if stellar.ndim == 1:
+        stellar = stellar[None, :]
+    if stellar.ndim != 2 or stellar.shape[1] != nr:
+        raise ValueError("stellar_fraction_profiles must have shape (nproduct, nr)")
+    stellar_ok = np.all(np.isfinite(stellar) & (stellar <= float(stellar_fraction_threshold)), axis=0)
+    needs_refinement = ~reliable | ~stellar_ok
+    bad = np.flatnonzero(needs_refinement)
+    if bad.size == 0:
+        raise ValueError("No radial shell needs UV refinement")
+
+    comparison_idx = int(bad[-1] + 1)
+    while comparison_idx + 1 < nr:
+        source_idx = comparison_idx + 1
+        if reliable[comparison_idx] and reliable[source_idx] and stellar_ok[comparison_idx] and stellar_ok[source_idx]:
+            r_split_au = float(edges[comparison_idx + 1])
+            if r_split_au < float(r_clip_min_au):
+                raise ValueError(
+                    f"R_split={r_split_au:.6g} AU < r_clip_min={float(r_clip_min_au):.6g} AU"
+                )
+            return r_split_au, {
+                "comparison_shell_idx": comparison_idx,
+                "source_shell_idx": source_idx,
+                "child_first_shell_idx": 0,
+                "child_last_shell_idx": comparison_idx,
+                "outermost_refinement_shell_idx": int(bad[-1]),
+                "reliable_shells": reliable,
+                "stellar_ok_shells": stellar_ok,
+                "needs_refinement": needs_refinement,
+            }
+        comparison_idx += 1
+    raise ValueError("No valid source/comparison shell pair exists outside the refinement region")
 
 
 @dataclass(frozen=True)
@@ -368,15 +502,6 @@ class SegmentedRadRunner:
 
             for key, expected in expected_summary.items():
                 actual = summary.get(key)
-                if actual is None and key in {
-                    "segmented_r_clip_min_au",
-                    "segmented_max_splits",
-                    "segmented_stop_factor",
-                    "segmented_nphot_ratio",
-                }:
-                    # Manifests written before restart-safe reuse recorded
-                    # these values only in the saved parameter snapshots.
-                    continue
                 if isinstance(expected, float):
                     matches = actual is not None and bool(
                         np.isclose(float(actual), expected, rtol=0.0, atol=1.0e-12)
@@ -454,12 +579,12 @@ class SegmentedRadRunner:
                 output_root = segment_dir / "radmc3d_outputs"
                 temp_path = output_root / "temperature" / "dust_temperature.bdat"
                 mono_path = output_root / "mcmono" / "mean_intensity.bout"
-                _validate_temperature_binary(
+                validate_temperature_binary(
                     temp_path,
                     expected_ncells=ncells,
                     expected_nspec=nspec,
                 )
-                _validate_mean_intensity_binary(
+                validate_mean_intensity_binary(
                     mono_path,
                     expected_ncells=ncells,
                     expected_nwavelengths=int(wavelengths_um.size),
@@ -1863,12 +1988,9 @@ class SegmentedRadRunner:
             else n_uv
         )
         wavelengths_um = build_mcmono_wavelengths(
-            wavelength_source="uv",
-            wavelength_file=None,
             uv_min_um=float(uv_min.to("micron").magnitude),
             uv_max_um=float(uv_max.to("micron").magnitude),
             n_wavelengths=n_wavelengths,
-            n_uv_enforce=0,
             spacing=mcmono_wavelength_spacing,
             provided_wavelengths=mcmono_wavelengths_um,
             extra_enforced_wavelengths_um=product_edges_nm * 1.0e-3,

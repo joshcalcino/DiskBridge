@@ -741,7 +741,7 @@ def _disc_cylindrical_geometry(
         model.mesh.centers("theta").to("radian"),
         model.mesh.centers("phi").to("radian"),
     )
-    x, y, z = cartesian_from_spherical(r_grid, phi_grid, theta_grid)
+    x, y, z = cartesian_from_spherical(r_grid, theta_grid, phi_grid)
     x_cm = np.asarray(x.to("cm").magnitude, dtype=float)
     y_cm = np.asarray(y.to("cm").magnitude, dtype=float)
     z_cm = np.asarray(z.to("cm").magnitude, dtype=float)

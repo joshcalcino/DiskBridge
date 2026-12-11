@@ -94,13 +94,12 @@ class Gow17TimeStepper:
         self.const_temp = bool(self.temperature_cfg["const_temp"])
         self.enable_co_phase = bool(cfg["enable_co_phase"])
         _warn_if_co_phase_settings_ignored(
-            cfg,
+            config,
             enable_co_phase=self.enable_co_phase,
             context="Gow17TimeStepper",
         )
 
         self.reltol = float(cfg["reltol"])
-        self.abstol0 = float(cfg["abstol0"])
         self.tolfac = float(cfg["tolfac"])
         self.mxsteps = int(cfg["mxsteps"])
         self.maxord = int(cfg["maxord"])
@@ -162,7 +161,7 @@ class Gow17TimeStepper:
         self.shielding_linewidth_meta["b_H2_ray_grid"] = self.b_H2_kms_grid is not None
         self.shielding_linewidth_meta["b_CO_ray_grid"] = self.b_CO_kms_grid is not None
 
-        self.abstol = _build_gow17_abstol(cfg, self.abstol0)
+        self.abstol = _build_gow17_abstol(cfg)
 
         sigma_d = rad.ensure_sigma_d_per_H()
         sigma_d_cm2 = _as_cgs_f64(sigma_d, "cm^2").reshape(self.ncells)

@@ -466,8 +466,7 @@ def test_species_specific_tolerance_overrides_build_solver_vector():
                 "abstol_Siplus": 1.3e-21,
                 "abstol_Oplus": 1.4e-21,
             }
-        },
-        abstol0=1.0e-15,
+        }
     )
 
     assert abstol[I_CO] == pytest.approx(2.0e-20)
@@ -486,13 +485,31 @@ def test_species_specific_tolerance_overrides_build_solver_vector():
     assert abstol[I_OP] == pytest.approx(1.4e-21)
 
 
-def test_explicit_disable_co_phase_remains_disabled_in_config():
+def test_explicit_disable_co_phase_remains_disabled_in_config(caplog):
+    from diskbridge.chemistry.models.gow17.model import _warn_if_co_phase_settings_ignored
+
     cfg = resolve_model_config(
         ("chemistry", "gow17"),
         overrides={"enable_co_phase": False},
     )
 
     assert cfg["enable_co_phase"] is False
+
+    with caplog.at_level("WARNING"):
+        _warn_if_co_phase_settings_ignored(
+            {"enable_co_phase": False},
+            enable_co_phase=False,
+            context="gow17",
+        )
+    assert not caplog.records
+
+    with caplog.at_level("WARNING"):
+        _warn_if_co_phase_settings_ignored(
+            {"enable_co_phase": False, "co_phase": {"S_CO": 0.5}},
+            enable_co_phase=False,
+            context="gow17",
+        )
+    assert any("co_phase" in rec.message for rec in caplog.records)
 
 
 def test_actual_solver_uv_fields_include_local_factor_and_shielding():

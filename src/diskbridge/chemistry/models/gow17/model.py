@@ -303,13 +303,13 @@ def _summarize_equilibrium_solver_diagnostics(hist: dict[str, list]) -> dict:
 
 
 def _warn_if_co_phase_settings_ignored(
-    cfg: dict,
+    overrides: Optional[dict],
     *,
     enable_co_phase: bool,
     context: str,
 ) -> None:
-    """Warn when CO phase settings are present but explicitly disabled."""
-    if (not bool(enable_co_phase)) and ("co_phase" in cfg):
+    """Warn when user overrides pass ``co_phase`` settings with CO phase disabled."""
+    if (not bool(enable_co_phase)) and overrides and ("co_phase" in overrides):
         logger.warning(
             "%s: [co_phase] settings are present but enable_co_phase=False; "
             "CO freeze-out/desorption is disabled.",
@@ -318,7 +318,7 @@ def _warn_if_co_phase_settings_ignored(
 
 
 def _resolve_temperature_config(cfg: dict) -> dict:
-    """Resolve GOW17 gas-temperature mode and numerical controls."""
+    """Resolve GOW17 gas-temperature mode and bounds."""
     temp_cfg = _nested_cfg(cfg, "temperature")
     mode = str(temp_cfg["mode"]).lower()
     initial = str(temp_cfg["initial"]).lower()
@@ -346,12 +346,6 @@ def _resolve_temperature_config(cfg: dict) -> dict:
             temp_cfg["Tgas_ceiling"],
             "K",
         ),
-        "max_thermal_iterations": int(temp_cfg["max_thermal_iterations"]),
-        "thermal_rtol": float(temp_cfg["thermal_rtol"]),
-        "thermal_atol": _maybe_quantity_to_float(
-            temp_cfg["thermal_atol"],
-            "K",
-        ),
     }
 
 
@@ -370,7 +364,7 @@ def _initial_gas_temperature(rad, Tdust, temperature_cfg: dict):
     raise ValueError(f"Unknown gow17 temperature.initial={initial!r}")
 
 
-def _build_gow17_abstol(cfg: dict, abstol0: float) -> np.ndarray:
+def _build_gow17_abstol(cfg: dict) -> np.ndarray:
     """Build species-specific absolute tolerances for the native GOW17 solver."""
     tol_cfg = _nested_cfg(cfg, "tolerances")
     default = float(tol_cfg["abstol_default"])
@@ -578,7 +572,7 @@ def _gow17_checkpoint_config(
     if mode != "latest":
         raise ValueError("gow17 checkpoint.mode currently supports only 'latest'")
 
-    path_raw = cp.get("path", cp.get("directory", "checkpoint"))
+    path_raw = cp.get("directory", "checkpoint")
     path = Path(str(path_raw))
     if not path.is_absolute():
         path = Path(str(cfg.get("_output_dir", rad.model_dir))) / path
@@ -1980,7 +1974,7 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
 
     enable_co_phase = bool(cfg["enable_co_phase"])
     _warn_if_co_phase_settings_ignored(
-        cfg,
+        config,
         enable_co_phase=enable_co_phase,
         context="gow17",
     )
@@ -2020,7 +2014,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     const_temp = bool(temperature_cfg["const_temp"])
 
     reltol = float(cfg["reltol"])
-    abstol0 = float(cfg["abstol0"])
     tolfac = float(cfg["tolfac"])
     tmin = _maybe_quantity_to_float(cfg["tmin"], "s")
     tmax = _maybe_quantity_to_float(cfg["tmax"], "s")
@@ -2353,7 +2346,7 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     y0_single[I_H2] = 0.1
     y0_single[I_CO_ICE] = 0.0
 
-    abstol = _build_gow17_abstol(cfg, abstol0)
+    abstol = _build_gow17_abstol(cfg)
 
     y_guess = np.zeros((ncells, N_Y), dtype=np.float64)
     y_prev = getattr(rad, "gow17_y", None)
@@ -3735,9 +3728,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
         "temperature_mode": temperature_mode,
         "Tgas_floor": float(temperature_cfg["Tgas_floor"]),
         "Tgas_ceiling": float(temperature_cfg["Tgas_ceiling"]),
-        "max_thermal_iterations": int(temperature_cfg["max_thermal_iterations"]),
-        "thermal_rtol": float(temperature_cfg["thermal_rtol"]),
-        "thermal_atol": float(temperature_cfg["thermal_atol"]),
         "well_converged_includes_tgas": bool(not const_temp),
         "well_converged_includes_coice": bool(enable_co_phase),
         "well_converged_ncells": int(ncells),
@@ -3999,7 +3989,7 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
         1: "cold_shielded_CO_freezeout_dominated_neutral_C_upper_limit",
     }
 
-    rhs_t_cfg = cfg.get("rhs_residual_t", cfg.get("rhs_residual_time", tmax))
+    rhs_t_cfg = cfg.get("rhs_residual_t", tmax)
     rhs_t_resid = _maybe_quantity_to_float(rhs_t_cfg, "s")
     rhs_fields, rhs_diag = _compute_rhs_residual_diagnostics(
         y_out=y_out,
@@ -4098,7 +4088,6 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
         "Tgas_floor": float(temperature_cfg["Tgas_floor"]),
         "Tgas_ceiling": float(temperature_cfg["Tgas_ceiling"]),
         "reltol": float(reltol),
-        "abstol0": float(abstol0),
         "shielding_max_iter": int(shielding_max_iter),
         "skip_shielding": bool(skip_shielding),
         "shielding_reltol": float(shielding_reltol),

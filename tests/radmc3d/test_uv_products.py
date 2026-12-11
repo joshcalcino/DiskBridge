@@ -192,12 +192,9 @@ def test_c_ion_product_uses_shorter_edge_than_hard_band():
 
 def test_mcmono_wavelengths_include_extra_uv_product_edges():
     wavelengths = build_mcmono_wavelengths(
-        wavelength_source="uv",
-        wavelength_file=None,
         uv_min_um=0.0912,
         uv_max_um=0.2067,
         n_wavelengths=5,
-        n_uv_enforce=0,
         extra_enforced_wavelengths_um=UV_PRODUCT_EDGES_NM * 1.0e-3,
     )
 
