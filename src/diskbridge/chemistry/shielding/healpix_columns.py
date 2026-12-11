@@ -1,34 +1,26 @@
 """
-HEALPix-based CO self-shielding / column integration helpers.
+HEALPix-based molecular shielding and column integration helpers.
 
 This module provides:
-- SphericalHealpixRayTracer: geometric helper for rays through a spherical mesh
-- compute_co_shielding_healpix: convenience wrapper that
-    * takes n_H, chi, optional n_CO / n_H2
-    * integrates N(CO), N(H2) along HEALPix rays from selected cells
-    * evaluates Visser+09 CO shielding factors theta_CO
-    * returns theta_CO and chi_eff = chi * theta_CO
+- ``compute_column_rays_healpix``: integrates density fields along HEALPix rays
+- ``compute_co_shielding_healpix``: Visser+09 CO self-shielding over HEALPix rays
+- ``compute_pdr_shielding_healpix``: combined H2, CO, and C PDR shielding
 
-The functions are independent of RadModel to avoid circular imports.
-You can call them from RadModel or from separate post-processing scripts.
-
-Assumptions
------------
-- Mesh coordinate system is spherical, with axes 'r', 'theta', 'phi'.
-
-Dependencies
-------------
-- healpy for HEALPix directions (pip install healpy)
-- diskbridge.chemistry.shielding.visser_shielding for theta_CO tables.
+Ray-tracing geometry and DDA integrators live in ``diskbridge.raytracing``.
 """
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, Optional, Sequence
 import numpy as np
 
 from diskbridge._logging import logger
-from diskbridge.chemistry.shielding._array_utils import _as_f64
+from diskbridge.raytracing import (
+    _as_f64,
+    build_healpix_geometry,
+    integrate_rays_multi,
+    integrate_starward_rays_multi,
+)
 from diskbridge.chemistry.shielding.visser_shielding import N_SHIELD_MIN, VisserShielding
 from diskbridge.chemistry.shielding.healpix_utils import (
     _c_shielding_cells_parallel,
@@ -44,12 +36,9 @@ from diskbridge.chemistry.shielding.healpix_utils import (
     _weighted_mean_rays_parallel,
     _weighted_mean_product_rays_parallel,
     _weighted_b2_3d_parallel,
-    integrate_rays_multi,
-    integrate_starward_rays_multi,
 )
 
 from diskbridge.chemistry.shielding.h2_db96 import h2_self_shielding_db96
-import healpy as hp  # type: ignore
 
 
 DEFAULT_PDR_SHIELDING_MEMORY_BUDGET_GIB = 8.0
@@ -337,29 +326,6 @@ def _integrate_field_stack_to_dict(
     return {str(name): N_all[:, :, j] for j, name in enumerate(field_names)}
 
 
-def _prepare_healpix_geometry(
-    mesh,
-    *,
-    nside: int,
-    candidate_mask: np.ndarray,
-):
-    candidate_mask = np.asarray(candidate_mask, dtype=bool)
-    if mesh.coord_system == "spherical":
-        tracer = SphericalHealpixRayTracer(mesh, nside=int(nside))
-    elif mesh.coord_system == "cartesian":
-        tracer = CartesianHealpixRayTracer(mesh, nside=int(nside))
-    else:
-        raise ValueError(
-            "healpix geometry requires spherical or cartesian mesh, "
-            f"got {mesh.coord_system!r}"
-        )
-
-    dirs = _as_f64("dirs", tracer.dirs)
-    candidate_idx = np.argwhere(candidate_mask)
-    cell_centers = tracer.cell_centers_xyz(candidate_idx)
-    return tracer, dirs, candidate_idx, cell_centers
-
-
 def compute_L_geo_from_pathlengths(
     S_all: np.ndarray,
     reduction: str = "percentile_20",
@@ -494,183 +460,6 @@ def compute_gradv_nh_weighted(
     return np.clip(gradv, gmin, gmax)
 
 
-class SphericalHealpixRayTracer:
-    """
-    Simple ray tracer on a spherical (r, theta, phi) mesh.
-
-    Geometry helper only; it does not know about chemistry or shielding.
-
-    Parameters
-    ----------
-    mesh : diskbridge.model.mesh.Mesh
-        Mesh from a DiskBridge Model instance (coord_system == 'spherical').
-    nside : int
-        HEALPix Nside (npix = 12 * nside^2).
-    """
-
-    def __init__(
-        self,
-        mesh,
-        nside: int,
-    ):
-        self.mesh = mesh
-        self.nside = int(nside)
-
-        # Axis edges in CGS / radians
-        self.r_edges = mesh.edges_f64("r", "cm")
-        self.theta_edges = mesh.edges_f64("theta", "rad")
-        self.phi_edges = mesh.edges_f64("phi", "rad")
-
-        # Precompute cell centers as plain arrays for speed
-        self.r_centers = mesh.centers_f64("r", "cm")
-        self.theta_centers = mesh.centers_f64("theta", "rad")
-        self.phi_centers = mesh.centers_f64("phi", "rad")
-
-        # HEALPix directions
-        npix = hp.nside2npix(self.nside)
-        # hp.pix2vec -> (x, y, z) arrays of length npix
-        dirs = hp.pix2vec(self.nside, np.arange(npix))
-        self.dirs = np.vstack(dirs).T  # shape (npix, 3)
-
-        # Cache grid shape
-        self.nr = self.r_centers.size
-        self.nt = self.theta_centers.size
-        self.np = self.phi_centers.size
-
-        logger.info(
-            f"Initialized SphericalHealpixRayTracer: "
-            f"nr={self.nr}, ntheta={self.nt}, nphi={self.np}, "
-            f"nside={self.nside}, npix={npix}"
-        )
-
-    # ------------- basic geometry helpers -------------
-
-    def cell_center_xyz(self, ir: int, it: int, ip: int) -> Tuple[float, float, float]:
-        """Return Cartesian (x, y, z) position of a cell center."""
-        r = self.r_centers[ir]
-        th = self.theta_centers[it]
-        ph = self.phi_centers[ip]
-
-        st = np.sin(th)
-        x = r * st * np.cos(ph)
-        y = r * st * np.sin(ph)
-        z = r * np.cos(th)
-        return float(x), float(y), float(z)
-
-    def cell_centers_xyz(self, candidate_idx: np.ndarray) -> np.ndarray:
-        """Return Cartesian ``(N, 3)`` cell centers in cm for an ``(N, 3)`` index array.
-
-        Parameters
-        ----------
-        candidate_idx : ndarray of int, shape (N, 3)
-            Spherical cell indices ``(ir, it, ip)``.
-
-        Returns
-        -------
-        centers : ndarray of float64, shape (N, 3)
-            Cartesian coordinates ``(x, y, z)`` in cm.
-        """
-        idx = np.asarray(candidate_idx, dtype=np.intp)
-        if idx.size == 0:
-            return np.zeros((0, 3), dtype=np.float64)
-        r = self.r_centers[idx[:, 0]]
-        th = self.theta_centers[idx[:, 1]]
-        ph = self.phi_centers[idx[:, 2]]
-        st = np.sin(th)
-        out = np.empty((idx.shape[0], 3), dtype=np.float64)
-        out[:, 0] = r * st * np.cos(ph)
-        out[:, 1] = r * st * np.sin(ph)
-        out[:, 2] = r * np.cos(th)
-        return out
-
-
-# =============================================================================
-
-
-class CartesianHealpixRayTracer:
-    """
-    Simple ray tracer on a Cartesian (x, y, z) mesh.
-
-    Geometry helper only; it does not know about chemistry or shielding.
-
-    Parameters
-    ----------
-    mesh : Mesh
-        DiskBridge Mesh instance with coord_system == "cartesian"
-        and axes "x", "y", "z".
-    nside : int, optional
-        HEALPix Nside (npix = 12 * nside^2).
-    """
-
-    def __init__(self, mesh, nside: int = 4) -> None:
-
-        if mesh.coord_system != "cartesian":
-            raise ValueError(
-                f"CartesianHealpixRayTracer requires cartesian mesh, "
-                f"got {mesh.coord_system!r}"
-            )
-
-        self.mesh = mesh
-        self.nside = int(nside)
-
-        # Axis edges in CGS
-        self.x_edges = mesh.edges_f64("x", "cm")
-        self.y_edges = mesh.edges_f64("y", "cm")
-        self.z_edges = mesh.edges_f64("z", "cm")
-
-        # Precompute cell centers as plain arrays for speed
-        self.x_centers = mesh.centers_f64("x", "cm")
-        self.y_centers = mesh.centers_f64("y", "cm")
-        self.z_centers = mesh.centers_f64("z", "cm")
-
-        # Precompute HEALPix directions
-        npix = hp.nside2npix(self.nside)
-        dirs = hp.pix2vec(self.nside, np.arange(npix))
-        self.dirs = np.vstack(dirs).T  # shape (npix, 3)
-
-        # Cache grid shape
-        self.nx = self.x_centers.size
-        self.ny = self.y_centers.size
-        self.nz = self.z_centers.size
-
-        logger.info(
-            f"Initialized CartesianHealpixRayTracer: "
-            f"nx={self.nx}, ny={self.ny}, nz={self.nz}, "
-            f"nside={self.nside}, npix={npix}"
-        )
-
-    # ------------- basic geometry helpers -------------
-
-    def cell_center_xyz(self, ix: int, iy: int, iz: int) -> Tuple[float, float, float]:
-        """Return Cartesian (x, y, z) position of a cell center."""
-        x = self.x_centers[ix]
-        y = self.y_centers[iy]
-        z = self.z_centers[iz]
-        return float(x), float(y), float(z)
-
-    def cell_centers_xyz(self, candidate_idx: np.ndarray) -> np.ndarray:
-        """Return Cartesian ``(N, 3)`` cell centers in cm for an ``(N, 3)`` index array.
-
-        Parameters
-        ----------
-        candidate_idx : ndarray of int, shape (N, 3)
-            Cartesian cell indices ``(ix, iy, iz)``.
-
-        Returns
-        -------
-        centers : ndarray of float64, shape (N, 3)
-            Cartesian coordinates ``(x, y, z)`` in cm.
-        """
-        idx = np.asarray(candidate_idx, dtype=np.intp)
-        if idx.size == 0:
-            return np.zeros((0, 3), dtype=np.float64)
-        out = np.empty((idx.shape[0], 3), dtype=np.float64)
-        out[:, 0] = self.x_centers[idx[:, 0]]
-        out[:, 1] = self.y_centers[idx[:, 1]]
-        out[:, 2] = self.z_centers[idx[:, 2]]
-        return out
-
-
 def compute_column_rays_healpix(
     mesh,
     fields: dict[str, np.ndarray],
@@ -728,7 +517,7 @@ def compute_column_rays_healpix(
     if not have_geom:
         if candidate_mask is None:
             raise ValueError("candidate_mask is required if geometry is not provided.")
-        tracer, dirs, candidate_idx, cell_centers = _prepare_healpix_geometry(
+        tracer, dirs, candidate_idx, cell_centers = build_healpix_geometry(
             mesh,
             nside=int(nside),
             candidate_mask=candidate_mask,
@@ -841,7 +630,7 @@ def compute_co_shielding_healpix(
         shape=nH_cgs.shape,
     )
 
-    tracer, dirs, candidate_idx, cell_centers = _prepare_healpix_geometry(
+    tracer, dirs, candidate_idx, cell_centers = build_healpix_geometry(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
@@ -1077,7 +866,7 @@ def compute_pdr_shielding_healpix(
         fields[key] = array
 
     candidate_mask_arr = np.ones(nH_cgs.shape, dtype=bool)
-    tracer, dirs, candidate_idx, cell_centers = _prepare_healpix_geometry(
+    tracer, dirs, candidate_idx, cell_centers = build_healpix_geometry(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,

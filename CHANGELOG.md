@@ -68,6 +68,19 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Changed
 
+- Extracted pure HEALPix geometry (`SphericalHealpixRayTracer`,
+  `CartesianHealpixRayTracer`, `build_healpix_geometry`), spherical surface
+  intersections, and multi-field DDA ray integration (`integrate_rays_multi`,
+  `integrate_rays_with_pathlength`, `integrate_starward_rays_multi`,
+  `SHIELDING_RAY_GEOMETRY`) out of `diskbridge.chemistry.shielding` into a
+  lower-level `diskbridge.raytracing` package, and moved the Planck/stellar UV
+  luminosity helpers (`planck_band_luminosity`,
+  `planck_band_photon_luminosity`, `compute_star_uv_luminosity`,
+  `compute_star_uv_source_strength`) into `diskbridge.model.stellar`,
+  eliminating all `radmc3d -> chemistry` imports.
+- Switched Cartesian DDA stepping in `diskbridge.raytracing.dda` and
+  `diskbridge.radmc3d.line_transfer.escape_healpix` to exact edge-based face
+  distances so non-uniform Cartesian grids integrate without spacing drift.
 - `compute_escape_probabilities_healpix` now uses canonical line-last
   `alpha0_stack` shape `(n0, n1, n2, nlin)` (matching `velocity_xyz`'s
   `(n0, n1, n2, 3)`), skips line accumulation when Doppler `overlap == 0.0`,

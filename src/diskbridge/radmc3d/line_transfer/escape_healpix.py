@@ -6,8 +6,7 @@ Doppler overlap factor that suppresses contributions from cells whose
 projected velocity is offset from the absorbing cell by more than the line
 width. Per-direction beta values are then direction-averaged.
 
-The DDA logic mirrors
-``diskbridge.chemistry.shielding.healpix_utils`` but accumulates tau per line
+The DDA logic mirrors ``diskbridge.raytracing.dda`` but accumulates tau per line
 instead of a scalar molecular column. Integration starts at the cell center
 and includes the geometric first segment to the next face once.
 """
@@ -20,7 +19,7 @@ import numpy as np
 from numba import njit, prange
 
 from diskbridge._logging import logger
-from diskbridge.chemistry.shielding.healpix_utils import (
+from diskbridge.raytracing.intersections import (
     _t_to_phi_boundary_from_trig,
     _t_to_radius_boundary,
     _t_to_theta_boundary_from_cos,
@@ -177,10 +176,6 @@ def _integrate_velocity_coherent_cartesian(
     zmin = z_edges[0]
     zmax = z_edges[-1]
 
-    dx_cell = x_edges[1] - x_edges[0]
-    dy_cell = y_edges[1] - y_edges[0]
-    dz_cell = z_edges[1] - z_edges[0]
-
     eps = 1.0e-12
     inv_npix = 1.0 / float(n_dirs)
 
@@ -234,42 +229,42 @@ def _integrate_velocity_coherent_cartesian(
 
             if ux > 0.0:
                 step_x = 1
-                tMaxX = (x_edges[ix + 1] - x) / ux
-                tDeltaX = dx_cell / ux
+                inv_ux = 1.0 / ux
+                tMaxX = (x_edges[ix + 1] - x) * inv_ux
             elif ux < 0.0:
                 step_x = -1
-                tMaxX = (x_edges[ix] - x) / ux
-                tDeltaX = dx_cell / (-ux)
+                inv_ux = 1.0 / ux
+                tMaxX = (x_edges[ix] - x) * inv_ux
             else:
                 step_x = 0
+                inv_ux = 0.0
                 tMaxX = np.inf
-                tDeltaX = np.inf
 
             if uy > 0.0:
                 step_y = 1
-                tMaxY = (y_edges[iy + 1] - y) / uy
-                tDeltaY = dy_cell / uy
+                inv_uy = 1.0 / uy
+                tMaxY = (y_edges[iy + 1] - y) * inv_uy
             elif uy < 0.0:
                 step_y = -1
-                tMaxY = (y_edges[iy] - y) / uy
-                tDeltaY = dy_cell / (-uy)
+                inv_uy = 1.0 / uy
+                tMaxY = (y_edges[iy] - y) * inv_uy
             else:
                 step_y = 0
+                inv_uy = 0.0
                 tMaxY = np.inf
-                tDeltaY = np.inf
 
             if uz > 0.0:
                 step_z = 1
-                tMaxZ = (z_edges[iz + 1] - z) / uz
-                tDeltaZ = dz_cell / uz
+                inv_uz = 1.0 / uz
+                tMaxZ = (z_edges[iz + 1] - z) * inv_uz
             elif uz < 0.0:
                 step_z = -1
-                tMaxZ = (z_edges[iz] - z) / uz
-                tDeltaZ = dz_cell / (-uz)
+                inv_uz = 1.0 / uz
+                tMaxZ = (z_edges[iz] - z) * inv_uz
             else:
                 step_z = 0
+                inv_uz = 0.0
                 tMaxZ = np.inf
-                tDeltaZ = np.inf
 
             for m in range(nlin):
                 tau[m] = 0.0
@@ -308,13 +303,25 @@ def _integrate_velocity_coherent_cartesian(
                 t_curr = t_next
                 if hit_x:
                     ix += step_x
-                    tMaxX += tDeltaX
+                    if 0 <= ix < nx:
+                        next_x = x_edges[ix + 1] if step_x > 0 else x_edges[ix]
+                        tMaxX = (next_x - x) * inv_ux
+                    else:
+                        tMaxX = np.inf
                 if hit_y:
                     iy += step_y
-                    tMaxY += tDeltaY
+                    if 0 <= iy < ny:
+                        next_y = y_edges[iy + 1] if step_y > 0 else y_edges[iy]
+                        tMaxY = (next_y - y) * inv_uy
+                    else:
+                        tMaxY = np.inf
                 if hit_z:
                     iz += step_z
-                    tMaxZ += tDeltaZ
+                    if 0 <= iz < nz:
+                        next_z = z_edges[iz + 1] if step_z > 0 else z_edges[iz]
+                        tMaxZ = (next_z - z) * inv_uz
+                    else:
+                        tMaxZ = np.inf
 
                 if ix < 0 or ix >= nx or iy < 0 or iy >= ny or iz < 0 or iz >= nz:
                     ray_terminated = True

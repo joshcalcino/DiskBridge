@@ -21,7 +21,23 @@ from diskbridge.model import (
     build_smoothed_radial_gas_background,
     set_mask_from_joos_disk,
 )
+from diskbridge.model.stellar import (
+    accretion_hotspot,
+    compute_star_uv_luminosity,
+    compute_star_uv_source_strength,
+    planck_band_luminosity,
+    planck_band_photon_luminosity,
+)
 from diskbridge.radmc3d import RadData, RadImage, RadModel, RadMolecule, RadWriter, read_line_fits_cube
+from diskbridge.raytracing import (
+    CartesianHealpixRayTracer,
+    SHIELDING_RAY_GEOMETRY,
+    SphericalHealpixRayTracer,
+    build_healpix_geometry,
+    integrate_rays_multi,
+    integrate_rays_with_pathlength,
+    integrate_starward_rays_multi,
+)
 import diskbridge.visualization as viz
 
 
@@ -59,6 +75,18 @@ def test_public_subpackage_exports_are_available():
     assert RadMolecule is not None
     assert RadImage is not None
     assert callable(read_line_fits_cube)
+    assert isinstance(SHIELDING_RAY_GEOMETRY, str)
+    assert SphericalHealpixRayTracer is not None
+    assert CartesianHealpixRayTracer is not None
+    assert callable(build_healpix_geometry)
+    assert callable(integrate_rays_multi)
+    assert callable(integrate_rays_with_pathlength)
+    assert callable(integrate_starward_rays_multi)
+    assert callable(accretion_hotspot)
+    assert callable(planck_band_luminosity)
+    assert callable(planck_band_photon_luminosity)
+    assert callable(compute_star_uv_luminosity)
+    assert callable(compute_star_uv_source_strength)
     assert callable(viz.phi_average)
     assert callable(viz.plot_rz)
     assert callable(viz.plot_xy)

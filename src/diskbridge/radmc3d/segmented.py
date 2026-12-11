@@ -21,7 +21,7 @@ from diskbridge.utils.serialization import jsonable
 from diskbridge.utils import sha256_file
 
 from diskbridge.model.profiles import compute_cell_volumes
-from diskbridge.chemistry.shielding.angular_uv_weights import compute_star_uv_source_strength
+from diskbridge.model.stellar import compute_star_uv_source_strength
 from diskbridge.radmc3d.uv_products import (
     UV_PRODUCT_MERGED_FIELD_NAMES,
     default_isrf_path,

@@ -4,7 +4,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from diskbridge.chemistry.shielding._array_utils import _as_f64
+from diskbridge.raytracing import _as_f64
 from diskbridge.chemistry.shielding.visser_shielding import N_SHIELD_MIN, VisserShielding
 
 

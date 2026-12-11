@@ -33,7 +33,6 @@ from diskbridge.chemistry.types import ChemistryResult
 from diskbridge.chemistry.shielding.angular_uv_weights import SHIELDING_ANGULAR_WEIGHTING
 from diskbridge.chemistry.shielding.healpix_columns import (
     _chunk_size_from_memory_budget,
-    _prepare_healpix_geometry,
     compute_column_rays_healpix,
     compute_gradv_nh_weighted,
     compute_L_geo_from_pathlengths,
@@ -42,8 +41,9 @@ from diskbridge.chemistry.shielding.columns_1d import (
     compute_pdr_shielding_1d,
     is_effectively_1d,
 )
-from diskbridge.chemistry.shielding.healpix_utils import (
+from diskbridge.raytracing import (
     SHIELDING_RAY_GEOMETRY,
+    build_healpix_geometry,
     integrate_rays_with_pathlength,
 )
 from diskbridge.chemistry.shielding.visser_shielding import VisserShielding
@@ -2200,7 +2200,7 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     )
     if use_healpix_geometry:
         candidate_mask_arr = np.ones(shape, dtype=bool)
-        tracer, dirs, candidate_idx, cell_centers = _prepare_healpix_geometry(
+        tracer, dirs, candidate_idx, cell_centers = build_healpix_geometry(
             rad.model.mesh,
             nside=int(nside),
             candidate_mask=candidate_mask_arr,

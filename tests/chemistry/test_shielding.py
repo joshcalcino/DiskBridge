@@ -21,16 +21,18 @@ from diskbridge._constants import C_LIGHT
 from diskbridge._units import Quantity
 from diskbridge.chemistry.shielding.angular_uv_weights import (
     compute_uv_direction_weights_healpix,
-    planck_band_luminosity,
 )
 from diskbridge.chemistry.shielding.healpix_columns import (
-    CartesianHealpixRayTracer,
-    SphericalHealpixRayTracer,
     compute_column_rays_healpix,
     compute_pdr_shielding_healpix,
 )
-from diskbridge.chemistry.shielding.healpix_utils import integrate_starward_rays_multi
 from diskbridge.model.mesh import Axis, Mesh
+from diskbridge.model.stellar import planck_band_luminosity
+from diskbridge.raytracing import (
+    CartesianHealpixRayTracer,
+    SphericalHealpixRayTracer,
+    integrate_starward_rays_multi,
+)
 
 
 def _make_uniform_cartesian_mesh(ncells: int = 4, L_cm: float = 1e17) -> Mesh:
@@ -263,7 +265,7 @@ def test_maybe_ensure_w_rays_combines_external_stellar_and_residual_uv(monkeypat
     monkeypatch.setattr(
         w_rays_cache_module, "prepare_dust_density_fields", lambda model: [dust]
     )
-    reference = w_rays_cache_module._uv_product_draine_reference("chi", "energy")
+    _, _, reference = w_rays_cache_module._resolve_uv_product_metadata("chi")
     source_strength = 4.0 * np.pi * C_LIGHT * reference
     monkeypatch.setattr(
         w_rays_cache_module,

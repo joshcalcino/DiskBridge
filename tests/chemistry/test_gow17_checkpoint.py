@@ -22,7 +22,7 @@ from diskbridge.chemistry.models.gow17.model import (
     _write_gow17_checkpoint,
 )
 from diskbridge.chemistry.shielding.angular_uv_weights import SHIELDING_ANGULAR_WEIGHTING
-from diskbridge.chemistry.shielding.healpix_utils import SHIELDING_RAY_GEOMETRY
+from diskbridge.raytracing import SHIELDING_RAY_GEOMETRY
 from diskbridge.model.mesh import Axis, Mesh
 from diskbridge.model.field import Field
 from diskbridge.radmc3d.cache import stable_json_hash

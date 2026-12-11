@@ -38,19 +38,18 @@ import numpy as np
 import diskbridge
 from diskbridge._logging import logger
 from diskbridge._config import get_config
-from diskbridge._units import units
 from diskbridge.chemistry.shielding.angular_uv_weights import (
     SHIELDING_ANGULAR_WEIGHTING,
     _chunk_size_from_memory_budget,
-    compute_star_uv_source_strength,
     compute_uv_direction_weights_healpix,
 )
 from diskbridge.chemistry.shielding.columns_1d import is_effectively_1d
-from diskbridge.chemistry.shielding.healpix_utils import SHIELDING_RAY_GEOMETRY
 from diskbridge.chemistry.shielding.dust_uv_tau import (
     prepare_dust_density_fields,
     resolve_uv_tau_mode,
 )
+from diskbridge.model.stellar import compute_star_uv_source_strength
+from diskbridge.raytracing import SHIELDING_RAY_GEOMETRY
 from diskbridge.radmc3d.uv_products import (
     draine_reference_for_product,
     uv_product_specs_from_config,
@@ -238,8 +237,10 @@ def _estimate_w_rays_memory_bytes(
     }
 
 
-def _uv_product_band_um(uv_product: str) -> tuple[float, float]:
-    """Return wavelength limits for a UV product in micron.
+def _resolve_uv_product_metadata(
+    uv_product: str,
+) -> tuple[tuple[float, float], str, float]:
+    """Return ``((uv_min_um, uv_max_um), weighting, draine_reference)`` for a UV product.
 
     Parameters
     ----------
@@ -248,58 +249,37 @@ def _uv_product_band_um(uv_product: str) -> tuple[float, float]:
 
     Returns
     -------
-    tuple of float
+    band_um : tuple of float
         Lower and upper wavelength limits in micron.
-    """
-    specs = uv_product_specs_from_config(get_config().get("radmc3d", {}).get("uv_products", {}))
-    for spec in specs:
-        if spec.field_name == uv_product:
-            return float(spec.band.lam_min_nm) * 1.0e-3, float(spec.band.lam_max_nm) * 1.0e-3
-    return (
-        float(diskbridge.params.uv_min.to("um").magnitude),
-        float(diskbridge.params.uv_max.to("um").magnitude),
-    )
-
-
-def _uv_product_weighting(uv_product: str) -> str:
-    """Return weighting for a UV product.
-
-    Parameters
-    ----------
-    uv_product : str
-        UV product name.
-
-    Returns
-    -------
-    str
-        ``"energy"`` or ``"photon"``.
-    """
-    specs = uv_product_specs_from_config(get_config().get("radmc3d", {}).get("uv_products", {}))
-    for spec in specs:
-        if spec.field_name == uv_product:
-            return spec.band.weight
-    return "energy"
-
-
-def _uv_product_draine_reference(uv_product: str, weighting: str) -> float:
-    """Return the Draine reference for a directional UV product.
-
-    Parameters
-    ----------
-    uv_product : str
-        UV product name.
     weighting : {"energy", "photon"}
         Product weighting.
-
-    Returns
-    -------
-    float
-        Energy density in erg cm^-3 or photon flux in cm^-2 s^-1.
+    draine_reference : float
+        Reference energy density in erg cm^-3 or photon flux in cm^-2 s^-1.
     """
-    specs = uv_product_specs_from_config(get_config().get("radmc3d", {}).get("uv_products", {}))
+    specs = uv_product_specs_from_config(
+        get_config().get("radmc3d", {}).get("uv_products", {})
+    )
+    band_um: tuple[float, float] | None = None
+    weighting = "energy"
+    for spec in specs:
+        if spec.field_name == uv_product:
+            band_um = (
+                float(spec.band.lam_min_nm) * 1.0e-3,
+                float(spec.band.lam_max_nm) * 1.0e-3,
+            )
+            weighting = spec.band.weight
+            break
+    if band_um is None:
+        band_um = (
+            float(diskbridge.params.uv_min.to("um").magnitude),
+            float(diskbridge.params.uv_max.to("um").magnitude),
+        )
     unit = "1/(cm^2 s)" if str(weighting).lower() == "photon" else "erg/cm^3"
     product_name = "chi_broad" if str(uv_product) == "chi" else uv_product
-    return float(draine_reference_for_product(product_name, specs).to(unit).magnitude)
+    reference = float(
+        draine_reference_for_product(product_name, specs).to(unit).magnitude
+    )
+    return band_um, weighting, reference
 
 
 def _ensure_weight_field(rad: "RadModel", uv_product: str):
@@ -360,9 +340,7 @@ def ensure_W_rays(
     W_rays : ndarray, shape (n_cells, npix)
         Normalised directional UV weights per cell.
     """
-    uv_weighting = _uv_product_weighting(uv_product)
-    uv_band_um = _uv_product_band_um(uv_product)
-    uv_reference = _uv_product_draine_reference(uv_product, uv_weighting)
+    uv_band_um, uv_weighting, uv_reference = _resolve_uv_product_metadata(uv_product)
     star_inner_radius_cm = 0.0
     if float(star_uv_luminosity_erg_s) > 0.0:
         star_inner_radius_cm = float(diskbridge.params.rstar.to("cm").magnitude)
@@ -566,8 +544,9 @@ def maybe_ensure_W_rays(
         return getattr(rad, "W_rays", None)
 
     # 2. Resolve dust opacity mode
-    uv_min_um, uv_max_um = _uv_product_band_um(uv_product)
-    uv_weighting = _uv_product_weighting(uv_product)
+    (uv_min_um, uv_max_um), uv_weighting, _uv_reference = _resolve_uv_product_metadata(
+        uv_product
+    )
 
     mode, kext_uv = resolve_uv_tau_mode(
         rad.model,

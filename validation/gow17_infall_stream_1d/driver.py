@@ -22,8 +22,10 @@ from diskbridge.model.core import Model, SubModel
 from diskbridge.model.field import Field
 from diskbridge.model.mesh import Axis, Mesh
 from diskbridge.radmc3d.model import RadModel
-from diskbridge.chemistry.shielding.angular_uv_weights import compute_star_uv_luminosity
-from diskbridge.chemistry.shielding.angular_uv_weights import compute_star_uv_source_strength
+from diskbridge.model.stellar import (
+    compute_star_uv_luminosity,
+    compute_star_uv_source_strength,
+)
 from diskbridge.chemistry.models.gow17.timestep import Gow17TimeStepper
 from diskbridge.radmc3d.uv_products import (
     DEFAULT_UV_PRODUCT_SPECS,

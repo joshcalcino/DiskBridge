@@ -13,11 +13,11 @@ from diskbridge._units import Quantity
 from diskbridge._constants import T_FRZ, EPS_FRZ, CD_THRESHOLD_PDES, CD_THRESHOLD_PDISS
 from diskbridge.chemistry.types import ChemistryResult
 from diskbridge.chemistry.models.pinte_switches import compute_freezeout_factor
-from diskbridge.chemistry.shielding.healpix_columns import (
-    SphericalHealpixRayTracer,
+from diskbridge.raytracing import (
     CartesianHealpixRayTracer,
+    SphericalHealpixRayTracer,
+    integrate_rays_multi,
 )
-from diskbridge.chemistry.shielding.healpix_utils import integrate_rays_multi
 
 
 def run_abundance_switches(rad: "RadModel", config: dict) -> ChemistryResult:

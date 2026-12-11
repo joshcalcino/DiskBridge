@@ -42,43 +42,58 @@ References
 - Draine 1978, ApJS, 36, 595 (ISRF normalization)
 - Visser et al. 2009, A&A 503, 323 (CO shielding tables)
 - Draine & Bertoldi 1996, ApJ, 468, 269 (H2 self-shielding)
-
-Functions
----------
-planck_band_luminosity
-    Integrate Planck function over a wavelength band for a blackbody sphere.
-compute_star_uv_luminosity
-    Total stellar + accretion UV band luminosity from DiskBridge params.
-compute_uv_direction_weights_healpix
-    Build per-direction UV weights for HEALPix shielding averaging.
 """
 
 from __future__ import annotations
 
-import numpy as np
 import healpy as hp
+import numpy as np
 from numba import njit, prange
 
+from diskbridge._constants import C_LIGHT, U_DRAINE
 from diskbridge._logging import logger
-from diskbridge._constants import (
-    H_PLANCK,
-    C_LIGHT,
-    K_B,
-    U_DRAINE,
-)
-from diskbridge.chemistry.shielding.healpix_columns import (
+from diskbridge.raytracing import (
     _as_f64,
-    _prepare_healpix_geometry,
-)
-from diskbridge.chemistry.shielding.healpix_utils import (
+    build_healpix_geometry,
     integrate_rays_multi,
     integrate_starward_rays_multi,
 )
-from diskbridge.model.stellar import accretion_hotspot
 
 
 DEFAULT_W_RAYS_MEMORY_BUDGET_GIB = 64.0
 SHIELDING_ANGULAR_WEIGHTING = "external_stellar_residual"
+
+_DEBUG_ARRAY_NAMES = (
+    "chi_ext_dir",
+    "chi_star_dir_att",
+    "chi_iso",
+    "chi_radmc_cand",
+    "tau_ext_rays",
+    "uv_ext_contrib",
+    "uv_star_contrib",
+    "uv_iso_contrib",
+    "uv_total_contrib",
+    "tau_star",
+    "chi_star_unatt",
+    "k_star",
+)
+
+_CLOSURE_FIELD_NAMES = (
+    "chi_radmc",
+    "chi_ext_dir",
+    "chi_star_dir_att",
+    "chi_iso",
+    "chi_direct",
+    "chi_reconstructed",
+    "closure_residual",
+    "direct_excess",
+    "direct_to_radmc",
+    "f_ext",
+    "f_star",
+    "f_iso",
+    "tau_star",
+    "chi_star_unatt",
+)
 
 
 def _chunk_size_from_memory_budget(
@@ -217,187 +232,180 @@ def _fill_uv_weights_parallel(
                 W_chunk[i, j] = uniform
 
 
-def planck_band_luminosity(
-    R_cm: float,
-    T_K: float,
-    lam_min_cm: float,
-    lam_max_cm: float,
-    n_points: int = 500,
-) -> float:
-    """Compute blackbody luminosity in a wavelength band.
+def _compute_direct_star_chunk(
+    tracer,
+    *,
+    cell_centers_chunk: np.ndarray,
+    candidate_idx_chunk: np.ndarray,
+    alpha_uv_stack: np.ndarray,
+    nside: int,
+    star_uv_luminosity_erg_s: float,
+    star_uv_reference_energy_density: float,
+    star_uv_weighting: str,
+    star_inner_radius_cm: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute attenuated direct-stellar UV contribution and pixel indices for one chunk."""
+    n_chunk = int(cell_centers_chunk.shape[0])
+    tau_star = integrate_starward_rays_multi(
+        tracer,
+        cell_centers_chunk,
+        alpha_uv_stack,
+        candidate_idx=candidate_idx_chunk,
+        stop_radius_cm=float(star_inner_radius_cm),
+    )[:, 0]
 
-    .. math::
+    r_raw = np.sqrt(np.sum(cell_centers_chunk**2, axis=1))
+    valid_star = r_raw > max(float(star_inner_radius_cm), 0.0)
+    r_cell = np.maximum(r_raw[valid_star], 1e-30)
+    F_uv = np.zeros(n_chunk, dtype=np.float64)
+    F_uv[valid_star] = float(star_uv_luminosity_erg_s) / (4.0 * np.pi * r_cell**2)
+    ref = max(float(star_uv_reference_energy_density), np.finfo(np.float64).tiny)
+    if str(star_uv_weighting).lower() == "photon":
+        chi_star_unatt = F_uv / ref
+    else:
+        chi_star_unatt = F_uv / (C_LIGHT * ref)
+    chi_star_dir_att = chi_star_unatt * np.exp(-tau_star)
 
-        L_{\\rm band} = 4\\pi^2 R^2
-        \\int_{\\lambda_{\\min}}^{\\lambda_{\\max}} B_\\lambda(T)\\,d\\lambda
-
-    where :math:`B_\\lambda` is the Planck specific intensity.
-
-    Parameters
-    ----------
-    R_cm : float
-        Radius of the emitting sphere in cm.
-    T_K : float
-        Temperature in Kelvin.
-    lam_min_cm : float
-        Minimum wavelength in cm.
-    lam_max_cm : float
-        Maximum wavelength in cm.
-    n_points : int, optional
-        Number of integration points. Default 500.
-
-    Returns
-    -------
-    float
-        Band luminosity in erg/s.
-    """
-    if T_K <= 0.0 or R_cm <= 0.0:
-        return 0.0
-
-    lam = np.linspace(lam_min_cm, lam_max_cm, n_points)
-    lam = np.clip(lam, 1.0e-12, None)
-    x = H_PLANCK * C_LIGHT / (lam * K_B * T_K)
-    x = np.clip(x, 1.0e-10, 700.0)
-    B_lam = 2.0 * H_PLANCK * C_LIGHT**2 / lam**5 / np.expm1(x)
-
-    integral = float(np.trapezoid(B_lam, lam))
-    return 4.0 * np.pi**2 * R_cm**2 * integral
-
-
-def planck_band_photon_luminosity(
-    R_cm: float,
-    T_K: float,
-    lam_min_cm: float,
-    lam_max_cm: float,
-    n_points: int = 500,
-) -> float:
-    """Compute blackbody photon luminosity in a wavelength band.
-
-    Parameters
-    ----------
-    R_cm : float
-        Radius of the emitting sphere in cm.
-    T_K : float
-        Temperature in Kelvin.
-    lam_min_cm : float
-        Minimum wavelength in cm.
-    lam_max_cm : float
-        Maximum wavelength in cm.
-    n_points : int, optional
-        Number of integration points.
-
-    Returns
-    -------
-    float
-        Photon luminosity in photons s^-1.
-    """
-    if T_K <= 0.0 or R_cm <= 0.0:
-        return 0.0
-
-    lam = np.linspace(lam_min_cm, lam_max_cm, n_points)
-    lam = np.clip(lam, 1.0e-12, None)
-    x = H_PLANCK * C_LIGHT / (lam * K_B * T_K)
-    x = np.clip(x, 1.0e-10, 700.0)
-    B_lam = 2.0 * H_PLANCK * C_LIGHT**2 / lam**5 / np.expm1(x)
-    photon_B_lam = B_lam * lam / (H_PLANCK * C_LIGHT)
-
-    integral = float(np.trapezoid(photon_B_lam, lam))
-    return 4.0 * np.pi**2 * R_cm**2 * integral
-
-
-def compute_star_uv_luminosity(
-    params,
-    lam_min_cm: float,
-    lam_max_cm: float,
-) -> float:
-    """Compute total stellar UV band luminosity from DiskBridge params.
-
-    Includes the photosphere and an optional accretion hotspot (when
-    ``params.mdot > 0``).  The accretion luminosity and hotspot temperature
-    follow the same prescription as :meth:`RadWriter.write_stars`.
-
-    Parameters
-    ----------
-    params : diskbridge._params.Params
-        DiskBridge params object with star/accretion fields.
-    lam_min_cm : float
-        Minimum UV wavelength in cm.
-    lam_max_cm : float
-        Maximum UV wavelength in cm.
-
-    Returns
-    -------
-    float
-        Total UV luminosity in erg/s (photosphere + accretion hotspot).
-    """
-    rstar_cm = float(params.rstar.to("cm").magnitude)
-    teff_K = float(params.teff.to("K").magnitude)
-
-    L_uv = planck_band_luminosity(rstar_cm, teff_K, lam_min_cm, lam_max_cm)
-
-    hotspot = accretion_hotspot(params)
-    if hotspot is not None:
-        hotspot_radius, hotspot_temperature = hotspot
-        hotspot_uv = planck_band_luminosity(hotspot_radius, hotspot_temperature, lam_min_cm, lam_max_cm)
-        L_uv += hotspot_uv
-        logger.debug(
-            "Accretion hotspot: T_acc=%.0f K, r_acc=%.3e cm, L_uv_acc=%.3e erg/s",
-            hotspot_temperature,
-            hotspot_radius,
-            hotspot_uv,
+    k_star = np.zeros(n_chunk, dtype=np.intp)
+    if np.any(valid_star):
+        star_dir_x = -cell_centers_chunk[valid_star, 0] / r_cell
+        star_dir_y = -cell_centers_chunk[valid_star, 1] / r_cell
+        star_dir_z = -cell_centers_chunk[valid_star, 2] / r_cell
+        k_star[valid_star] = hp.vec2pix(
+            int(nside),
+            star_dir_x,
+            star_dir_y,
+            star_dir_z,
         )
 
-    logger.info("Star UV luminosity (%.4g-%.4g cm): %.3e erg/s", lam_min_cm, lam_max_cm, L_uv)
-    return L_uv
+    return chi_star_dir_att, chi_star_unatt, tau_star, k_star, valid_star
 
 
-def compute_star_uv_source_strength(
-    params,
-    lam_min_cm: float,
-    lam_max_cm: float,
+def _append_closure_chunk(
+    closure_chunks: dict[str, list[np.ndarray]],
     *,
-    weighting: str,
-) -> float:
-    """Compute stellar UV source strength for an energy or photon product.
-
-    Parameters
-    ----------
-    params : diskbridge._params.Params
-        DiskBridge params object with star/accretion fields.
-    lam_min_cm : float
-        Minimum UV wavelength in cm.
-    lam_max_cm : float
-        Maximum UV wavelength in cm.
-    weighting : {"energy", "photon"}
-        Source weighting to compute.
-
-    Returns
-    -------
-    float
-        Energy luminosity in erg/s or photon luminosity in photons/s.
-    """
-    weighting = str(weighting).lower()
-    if weighting == "energy":
-        return compute_star_uv_luminosity(params, lam_min_cm, lam_max_cm)
-    if weighting != "photon":
-        raise ValueError("weighting must be 'energy' or 'photon'")
-
-    rstar_cm = float(params.rstar.to("cm").magnitude)
-    teff_K = float(params.teff.to("K").magnitude)
-    L_uv = planck_band_photon_luminosity(rstar_cm, teff_K, lam_min_cm, lam_max_cm)
-
-    hotspot = accretion_hotspot(params)
-    if hotspot is not None:
-        hotspot_radius, hotspot_temperature = hotspot
-        L_uv += planck_band_photon_luminosity(hotspot_radius, hotspot_temperature, lam_min_cm, lam_max_cm)
-
-    logger.info(
-        "Star UV photon luminosity (%.4g-%.4g cm): %.3e photons/s",
-        lam_min_cm,
-        lam_max_cm,
-        L_uv,
+    chi_cand: np.ndarray,
+    chi_ext_dir: np.ndarray,
+    chi_star_dir_att: np.ndarray,
+    chi_iso: np.ndarray,
+    tau_star: np.ndarray,
+    chi_star_unatt: np.ndarray,
+) -> None:
+    """Append scalar UV closure diagnostics for one candidate chunk."""
+    chi_direct = chi_ext_dir + chi_star_dir_att
+    chi_reconstructed = chi_direct + chi_iso
+    closure_residual = chi_cand - chi_reconstructed
+    direct_excess = np.maximum(chi_direct - chi_cand, 0.0)
+    direct_to_radmc = np.divide(
+        chi_direct,
+        chi_cand,
+        out=np.full_like(chi_direct, np.nan, dtype=np.float64),
+        where=chi_cand > 0.0,
     )
-    return L_uv
+    component_total = np.maximum(
+        chi_reconstructed,
+        np.finfo(np.float64).tiny,
+    )
+    f_ext = chi_ext_dir / component_total
+    f_star = chi_star_dir_att / component_total
+    f_iso = chi_iso / component_total
+
+    closure_chunks["chi_radmc"].append(chi_cand.copy())
+    closure_chunks["chi_ext_dir"].append(chi_ext_dir.copy())
+    closure_chunks["chi_star_dir_att"].append(chi_star_dir_att.copy())
+    closure_chunks["chi_iso"].append(chi_iso.copy())
+    closure_chunks["chi_direct"].append(chi_direct.copy())
+    closure_chunks["chi_reconstructed"].append(chi_reconstructed.copy())
+    closure_chunks["closure_residual"].append(closure_residual.copy())
+    closure_chunks["direct_excess"].append(direct_excess.copy())
+    closure_chunks["direct_to_radmc"].append(direct_to_radmc.copy())
+    closure_chunks["f_ext"].append(f_ext.copy())
+    closure_chunks["f_star"].append(f_star.copy())
+    closure_chunks["f_iso"].append(f_iso.copy())
+    closure_chunks["tau_star"].append(tau_star.copy())
+    closure_chunks["chi_star_unatt"].append(chi_star_unatt.copy())
+
+
+def _finalize_closure_diagnostics(
+    closure_chunks: dict[str, list[np.ndarray]],
+    *,
+    shape: tuple[int, ...],
+    nside: int,
+    npix: int,
+    star_uv_weighting: str,
+) -> dict | None:
+    """Concatenate chunked closure arrays and compute summary statistics."""
+    closure = {
+        name: np.concatenate(parts, axis=0)
+        for name, parts in closure_chunks.items()
+        if parts
+    }
+    if not closure:
+        return None
+    direct_to_radmc_finite = closure["direct_to_radmc"][
+        np.isfinite(closure["direct_to_radmc"])
+    ]
+    max_direct_to_radmc = (
+        float(np.max(direct_to_radmc_finite))
+        if direct_to_radmc_finite.size
+        else float("nan")
+    )
+    return {
+        "shape": shape,
+        "nside": int(nside),
+        "npix": int(npix),
+        "uv_product_weighting": str(star_uv_weighting).lower(),
+        "fields": closure,
+        "summary": {
+            "max_direct_excess": float(np.nanmax(closure["direct_excess"])),
+            "max_direct_to_radmc": max_direct_to_radmc,
+            "max_abs_closure_residual": float(
+                np.nanmax(np.abs(closure["closure_residual"]))
+            ),
+            "median_f_ext": float(np.nanmedian(closure["f_ext"])),
+            "median_f_star": float(np.nanmedian(closure["f_star"])),
+            "median_f_iso": float(np.nanmedian(closure["f_iso"])),
+        },
+    }
+
+
+def _append_debug_chunk(
+    debug_chunks: dict[str, list[np.ndarray]],
+    *,
+    chi_ext0: float,
+    tau_ext_debug: np.ndarray,
+    chi_ext_dir: np.ndarray,
+    chi_star_dir_att: np.ndarray,
+    chi_iso: np.ndarray,
+    chi_cand: np.ndarray,
+    tau_star: np.ndarray,
+    chi_star_unatt: np.ndarray,
+    k_star: np.ndarray,
+    has_star: bool,
+    npix: int,
+) -> None:
+    """Materialize and store full-ray diagnostic arrays for one chunk."""
+    n_chunk = int(chi_cand.shape[0])
+    uv_ext_contrib = float(chi_ext0) * np.exp(-tau_ext_debug)
+    uv_star_contrib = np.zeros((n_chunk, npix), dtype=np.float64)
+    if has_star:
+        uv_star_contrib[np.arange(n_chunk, dtype=np.intp), k_star] = (
+            float(npix) * chi_star_dir_att
+        )
+    uv_iso_contrib = np.broadcast_to(chi_iso[:, None], (n_chunk, npix)).copy()
+    uv_total_contrib = uv_ext_contrib + uv_star_contrib + uv_iso_contrib
+    debug_chunks["chi_ext_dir"].append(chi_ext_dir.copy())
+    debug_chunks["chi_star_dir_att"].append(chi_star_dir_att.copy())
+    debug_chunks["chi_iso"].append(chi_iso.copy())
+    debug_chunks["chi_radmc_cand"].append(chi_cand.copy())
+    debug_chunks["tau_ext_rays"].append(tau_ext_debug)
+    debug_chunks["uv_ext_contrib"].append(uv_ext_contrib)
+    debug_chunks["uv_star_contrib"].append(uv_star_contrib)
+    debug_chunks["uv_iso_contrib"].append(uv_iso_contrib)
+    debug_chunks["uv_total_contrib"].append(uv_total_contrib)
+    debug_chunks["tau_star"].append(tau_star.copy())
+    debug_chunks["chi_star_unatt"].append(chi_star_unatt.copy())
+    debug_chunks["k_star"].append(k_star.copy())
 
 
 def compute_uv_direction_weights_healpix(
@@ -501,6 +509,7 @@ def compute_uv_direction_weights_healpix(
 
     chi_arr = _as_f64("chi_radmc", chi_radmc)
     nbin = len(dust_rho_bins)
+    mesh_shape = tuple(int(v) for v in chi_arr.shape)
 
     if candidate_mask is None:
         candidate_mask_arr = np.ones(chi_arr.shape, dtype=bool)
@@ -512,8 +521,7 @@ def compute_uv_direction_weights_healpix(
                 f"got {candidate_mask_arr.shape} and {chi_arr.shape}"
             )
 
-    # -- 1. Prepare HEALPix geometry -----------------------------------------
-    tracer, dirs, candidate_idx, cell_centers = _prepare_healpix_geometry(
+    tracer, dirs, candidate_idx, cell_centers = build_healpix_geometry(
         mesh,
         nside=int(nside),
         candidate_mask=candidate_mask_arr,
@@ -521,7 +529,6 @@ def compute_uv_direction_weights_healpix(
 
     n_candidates = int(candidate_idx.shape[0])
     npix = int(dirs.shape[0])
-
     if n_candidates == 0:
         W_rays = np.full((0, npix), 1.0 / npix, dtype=np.float64)
         return W_rays, candidate_idx, dirs, cell_centers, {
@@ -529,18 +536,11 @@ def compute_uv_direction_weights_healpix(
             "keep_closure_diagnostics": False,
         }
 
-    # -- 2. Prepare one opacity-weighted extinction field --------------------
-    alpha_uv = _build_uv_extinction_field(
-        dust_rho_bins,
-        kext_uv,
-        tuple(int(v) for v in chi_arr.shape),
-    )
+    alpha_uv = _build_uv_extinction_field(dust_rho_bins, kext_uv, mesh_shape)
     alpha_uv_stack = alpha_uv[np.newaxis, ...]
 
-    if keep_debug_arrays is None:
-        keep_debug_arrays = False
-    if keep_closure_diagnostics is None:
-        keep_closure_diagnostics = False
+    keep_debug_arrays = bool(keep_debug_arrays)
+    keep_closure_diagnostics = bool(keep_closure_diagnostics)
 
     if chunk_size is None:
         chunk_size = _chunk_size_from_memory_budget(
@@ -559,51 +559,14 @@ def compute_uv_direction_weights_healpix(
     W_rays = np.empty((n_candidates, npix), dtype=np.float64)
 
     has_star = float(star_uv_luminosity_erg_s) > 0.0
-    star_k_all = None
-    star_w_all = None
-    star_valid_all = None
-    if has_star:
-        star_k_all = np.zeros(n_candidates, dtype=np.intp)
-        star_w_all = np.zeros(n_candidates, dtype=np.float64)
-        star_valid_all = np.zeros(n_candidates, dtype=bool)
+    star_k_all = np.zeros(n_candidates, dtype=np.intp) if has_star else None
+    star_w_all = np.zeros(n_candidates, dtype=np.float64) if has_star else None
+    star_valid_all = np.zeros(n_candidates, dtype=bool) if has_star else None
 
-    debug_chunks: dict[str, list[np.ndarray]] = {}
-    if keep_debug_arrays:
-        for name in (
-            "chi_ext_dir",
-            "chi_star_dir_att",
-            "chi_iso",
-            "chi_radmc_cand",
-            "tau_ext_rays",
-            "uv_ext_contrib",
-            "uv_star_contrib",
-            "uv_iso_contrib",
-            "uv_total_contrib",
-            "tau_star",
-            "chi_star_unatt",
-            "k_star",
-        ):
-            debug_chunks[name] = []
-
-    closure_chunks: dict[str, list[np.ndarray]] = {}
-    if keep_closure_diagnostics:
-        for name in (
-            "chi_radmc",
-            "chi_ext_dir",
-            "chi_star_dir_att",
-            "chi_iso",
-            "chi_direct",
-            "chi_reconstructed",
-            "closure_residual",
-            "direct_excess",
-            "direct_to_radmc",
-            "f_ext",
-            "f_star",
-            "f_iso",
-            "tau_star",
-            "chi_star_unatt",
-        ):
-            closure_chunks[name] = []
+    debug_chunks = {name: [] for name in _DEBUG_ARRAY_NAMES} if keep_debug_arrays else {}
+    closure_chunks = (
+        {name: [] for name in _CLOSURE_FIELD_NAMES} if keep_closure_diagnostics else {}
+    )
 
     chi_iso_medians: list[float] = []
     max_chi_star_unatt = 0.0
@@ -616,7 +579,7 @@ def compute_uv_direction_weights_healpix(
         n_chunks,
         chunk_size,
         npix,
-        bool(keep_debug_arrays),
+        keep_debug_arrays,
     )
 
     for ichunk, start in enumerate(range(0, n_candidates, chunk_size), start=1):
@@ -646,46 +609,32 @@ def compute_uv_direction_weights_healpix(
             float(chi_ext0),
         )
 
-        chi_star_dir_att = np.zeros(n_chunk, dtype=np.float64)
-        chi_star_unatt = np.zeros(n_chunk, dtype=np.float64)
-        tau_star = np.zeros(n_chunk, dtype=np.float64)
-        k_star = np.zeros(n_chunk, dtype=np.intp)
-        valid_star = np.zeros(n_chunk, dtype=bool)
-
         if has_star:
-            tau_star = integrate_starward_rays_multi(
+            (
+                chi_star_dir_att,
+                chi_star_unatt,
+                tau_star,
+                k_star,
+                valid_star,
+            ) = _compute_direct_star_chunk(
                 tracer,
-                cell_centers_chunk,
-                alpha_uv_stack,
-                candidate_idx=candidate_idx_chunk,
-                stop_radius_cm=float(star_inner_radius_cm),
-            )[:, 0]
-
-            r_raw = np.sqrt(np.sum(cell_centers_chunk**2, axis=1))
-            valid_star = r_raw > max(float(star_inner_radius_cm), 0.0)
-            r_cell = np.maximum(r_raw[valid_star], 1e-30)
-            F_uv = np.zeros(n_chunk, dtype=np.float64)
-            F_uv[valid_star] = float(star_uv_luminosity_erg_s) / (4.0 * np.pi * r_cell**2)
-            ref = max(float(star_uv_reference_energy_density), np.finfo(np.float64).tiny)
-            if str(star_uv_weighting).lower() == "photon":
-                chi_star_unatt = F_uv / ref
-            else:
-                chi_star_unatt = F_uv / (C_LIGHT * ref)
-            chi_star_dir_att = chi_star_unatt * np.exp(-tau_star)
-
-            if np.any(valid_star):
-                star_dir_x = -cell_centers_chunk[valid_star, 0] / r_cell
-                star_dir_y = -cell_centers_chunk[valid_star, 1] / r_cell
-                star_dir_z = -cell_centers_chunk[valid_star, 2] / r_cell
-                k_star[valid_star] = hp.vec2pix(
-                    int(nside),
-                    star_dir_x,
-                    star_dir_y,
-                    star_dir_z,
-                )
-
+                cell_centers_chunk=cell_centers_chunk,
+                candidate_idx_chunk=candidate_idx_chunk,
+                alpha_uv_stack=alpha_uv_stack,
+                nside=int(nside),
+                star_uv_luminosity_erg_s=float(star_uv_luminosity_erg_s),
+                star_uv_reference_energy_density=float(star_uv_reference_energy_density),
+                star_uv_weighting=star_uv_weighting,
+                star_inner_radius_cm=float(star_inner_radius_cm),
+            )
             max_chi_star_unatt = max(max_chi_star_unatt, float(np.max(chi_star_unatt)))
             max_tau_star = max(max_tau_star, float(np.max(tau_star)))
+        else:
+            chi_star_dir_att = np.zeros(n_chunk, dtype=np.float64)
+            chi_star_unatt = np.zeros(n_chunk, dtype=np.float64)
+            tau_star = np.zeros(n_chunk, dtype=np.float64)
+            k_star = np.zeros(n_chunk, dtype=np.intp)
+            valid_star = np.zeros(n_chunk, dtype=bool)
 
         chi_cand = chi_arr[
             candidate_idx_chunk[:, 0],
@@ -696,43 +645,19 @@ def compute_uv_direction_weights_healpix(
         chi_iso_medians.append(float(np.median(chi_iso)))
 
         if keep_closure_diagnostics:
-            chi_direct = chi_ext_dir + chi_star_dir_att
-            chi_reconstructed = chi_direct + chi_iso
-            closure_residual = chi_cand - chi_reconstructed
-            direct_excess = np.maximum(chi_direct - chi_cand, 0.0)
-            direct_to_radmc = np.divide(
-                chi_direct,
-                chi_cand,
-                out=np.full_like(chi_direct, np.nan, dtype=np.float64),
-                where=chi_cand > 0.0,
+            _append_closure_chunk(
+                closure_chunks,
+                chi_cand=chi_cand,
+                chi_ext_dir=chi_ext_dir,
+                chi_star_dir_att=chi_star_dir_att,
+                chi_iso=chi_iso,
+                tau_star=tau_star,
+                chi_star_unatt=chi_star_unatt,
             )
-            component_total = np.maximum(
-                chi_reconstructed,
-                np.finfo(np.float64).tiny,
-            )
-            f_ext = chi_ext_dir / component_total
-            f_star = chi_star_dir_att / component_total
-            f_iso = chi_iso / component_total
-
-            closure_chunks["chi_radmc"].append(chi_cand.copy())
-            closure_chunks["chi_ext_dir"].append(chi_ext_dir.copy())
-            closure_chunks["chi_star_dir_att"].append(chi_star_dir_att.copy())
-            closure_chunks["chi_iso"].append(chi_iso.copy())
-            closure_chunks["chi_direct"].append(chi_direct.copy())
-            closure_chunks["chi_reconstructed"].append(chi_reconstructed.copy())
-            closure_chunks["closure_residual"].append(closure_residual.copy())
-            closure_chunks["direct_excess"].append(direct_excess.copy())
-            closure_chunks["direct_to_radmc"].append(direct_to_radmc.copy())
-            closure_chunks["f_ext"].append(f_ext.copy())
-            closure_chunks["f_star"].append(f_star.copy())
-            closure_chunks["f_iso"].append(f_iso.copy())
-            closure_chunks["tau_star"].append(tau_star.copy())
-            closure_chunks["chi_star_unatt"].append(chi_star_unatt.copy())
 
         w_star_chunk = np.empty(n_chunk, dtype=np.float64)
-        W_chunk = W_rays[start:end]
         _fill_uv_weights_parallel(
-            W_chunk,
+            W_rays[start:end],
             attenuation_rays,
             float(chi_ext0),
             chi_ext_dir,
@@ -750,32 +675,26 @@ def compute_uv_direction_weights_healpix(
 
         if keep_debug_arrays:
             assert tau_ext_debug is not None
-            uv_ext_contrib = float(chi_ext0) * np.exp(-tau_ext_debug)
-            uv_star_contrib = np.zeros((n_chunk, npix), dtype=np.float64)
-            if has_star:
-                uv_star_contrib[np.arange(n_chunk, dtype=np.intp), k_star] = (
-                    float(npix) * chi_star_dir_att
-                )
-            uv_iso_contrib = np.broadcast_to(chi_iso[:, None], (n_chunk, npix)).copy()
-            uv_total_contrib = uv_ext_contrib + uv_star_contrib + uv_iso_contrib
-            debug_chunks["chi_ext_dir"].append(chi_ext_dir.copy())
-            debug_chunks["chi_star_dir_att"].append(chi_star_dir_att.copy())
-            debug_chunks["chi_iso"].append(chi_iso.copy())
-            debug_chunks["chi_radmc_cand"].append(chi_cand.copy())
-            debug_chunks["tau_ext_rays"].append(tau_ext_debug)
-            debug_chunks["uv_ext_contrib"].append(uv_ext_contrib)
-            debug_chunks["uv_star_contrib"].append(uv_star_contrib)
-            debug_chunks["uv_iso_contrib"].append(uv_iso_contrib)
-            debug_chunks["uv_total_contrib"].append(uv_total_contrib)
-            debug_chunks["tau_star"].append(tau_star.copy())
-            debug_chunks["chi_star_unatt"].append(chi_star_unatt.copy())
-            debug_chunks["k_star"].append(k_star.copy())
+            _append_debug_chunk(
+                debug_chunks,
+                chi_ext0=float(chi_ext0),
+                tau_ext_debug=tau_ext_debug,
+                chi_ext_dir=chi_ext_dir,
+                chi_star_dir_att=chi_star_dir_att,
+                chi_iso=chi_iso,
+                chi_cand=chi_cand,
+                tau_star=tau_star,
+                chi_star_unatt=chi_star_unatt,
+                k_star=k_star,
+                has_star=has_star,
+                npix=npix,
+            )
 
         del attenuation_rays
 
     debug: dict = {
-        "keep_debug_arrays": bool(keep_debug_arrays),
-        "keep_closure_diagnostics": bool(keep_closure_diagnostics),
+        "keep_debug_arrays": keep_debug_arrays,
+        "keep_closure_diagnostics": keep_closure_diagnostics,
         "chunk_size": int(chunk_size),
         "n_chunks": int(n_chunks),
         "median_chi_iso": float(np.median(chi_iso_medians)) if chi_iso_medians else 0.0,
@@ -785,7 +704,7 @@ def compute_uv_direction_weights_healpix(
             "k_star": star_k_all,
             "w_star": star_w_all,
             "valid_star": star_valid_all,
-            "shape": tuple(int(v) for v in chi_arr.shape),
+            "shape": mesh_shape,
             "nside": int(nside),
             "npix": int(npix),
             "star_inner_radius_cm": float(star_inner_radius_cm),
@@ -797,37 +716,15 @@ def compute_uv_direction_weights_healpix(
             if parts
         })
     if keep_closure_diagnostics:
-        closure = {
-            name: np.concatenate(parts, axis=0)
-            for name, parts in closure_chunks.items()
-            if parts
-        }
-        if closure:
-            direct_to_radmc_finite = closure["direct_to_radmc"][
-                np.isfinite(closure["direct_to_radmc"])
-            ]
-            max_direct_to_radmc = (
-                float(np.max(direct_to_radmc_finite))
-                if direct_to_radmc_finite.size
-                else float("nan")
-            )
-            debug["closure_diagnostics"] = {
-                "shape": tuple(int(v) for v in chi_arr.shape),
-                "nside": int(nside),
-                "npix": int(npix),
-                "uv_product_weighting": str(star_uv_weighting).lower(),
-                "fields": closure,
-                "summary": {
-                    "max_direct_excess": float(np.nanmax(closure["direct_excess"])),
-                    "max_direct_to_radmc": max_direct_to_radmc,
-                    "max_abs_closure_residual": float(
-                        np.nanmax(np.abs(closure["closure_residual"]))
-                    ),
-                    "median_f_ext": float(np.nanmedian(closure["f_ext"])),
-                    "median_f_star": float(np.nanmedian(closure["f_star"])),
-                    "median_f_iso": float(np.nanmedian(closure["f_iso"])),
-                },
-            }
+        closure_diag = _finalize_closure_diagnostics(
+            closure_chunks,
+            shape=mesh_shape,
+            nside=int(nside),
+            npix=int(npix),
+            star_uv_weighting=star_uv_weighting,
+        )
+        if closure_diag is not None:
+            debug["closure_diagnostics"] = closure_diag
 
     if has_star:
         logger.info(

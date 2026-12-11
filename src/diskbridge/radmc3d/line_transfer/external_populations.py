@@ -39,10 +39,7 @@ from diskbridge.radmc3d.colliders import (
 )
 from diskbridge.radmc3d.writer import RadWriter
 from diskbridge.utils import sha256_array, sha256_file
-from diskbridge.chemistry.shielding.healpix_columns import (
-    SphericalHealpixRayTracer,
-    CartesianHealpixRayTracer,
-)
+from diskbridge.raytracing import build_healpix_geometry
 from .escape_healpix import (
     _spherical_boundary_mode_codes,
     compute_escape_probabilities_healpix,
@@ -750,30 +747,6 @@ def _update_maser_diagnostics(aggregate: dict, iteration_diag: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Geometry: selected cells, dirs, cell centers
-# ---------------------------------------------------------------------------
-
-
-def _build_tracer_and_geometry(
-    mesh,
-    nside: int,
-    cell_mask: np.ndarray,
-):
-    if mesh.coord_system == "spherical":
-        tracer = SphericalHealpixRayTracer(mesh, nside=int(nside))
-    elif mesh.coord_system == "cartesian":
-        tracer = CartesianHealpixRayTracer(mesh, nside=int(nside))
-    else:
-        raise ValueError(
-            f"HEALPix SE requires spherical or cartesian mesh, got {mesh.coord_system!r}"
-        )
-    dirs = np.ascontiguousarray(tracer.dirs, dtype=np.float64)
-    cell_idx = np.argwhere(cell_mask).astype(np.int64)
-    cell_centers = tracer.cell_centers_xyz(cell_idx)
-    return tracer, dirs, cell_idx, cell_centers
-
-
-# ---------------------------------------------------------------------------
 # Scatter helpers (Numba parallel)
 # ---------------------------------------------------------------------------
 
@@ -1024,8 +997,10 @@ def solve_and_write_healpix_levelpop(
                 above,
             )
 
-    tracer, dirs, cell_idx, cell_centers = _build_tracer_and_geometry(
-        transfer_mesh, config.nside, cell_mask,
+    tracer, dirs, cell_idx, cell_centers = build_healpix_geometry(
+        transfer_mesh,
+        nside=config.nside,
+        candidate_mask=cell_mask,
     )
     n_cell = cell_idx.shape[0]
     n_total_cells = int(np.prod(n_species.shape))

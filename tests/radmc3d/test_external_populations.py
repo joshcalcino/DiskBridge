@@ -10,8 +10,8 @@ import pytest
 
 from diskbridge._constants import H_PLANCK, K_B
 from diskbridge._units import Quantity
-from diskbridge.chemistry.shielding.healpix_columns import CartesianHealpixRayTracer
 from diskbridge.model.mesh import Axis, Mesh
+from diskbridge.raytracing import CartesianHealpixRayTracer
 from diskbridge.radmc3d.colliders import INSTALLED_LAMDA_DIR
 from diskbridge.radmc3d.line_transfer.escape_healpix import (
     _beta_of_tau,
