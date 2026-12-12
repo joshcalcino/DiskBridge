@@ -56,7 +56,7 @@ def check_carbon_budget(
     nCplus: Quantity,
     nco_total: Quantity,
     nH: Quantity,
-    X_C_tot: float = None,
+    X_C_tot: float | np.ndarray | None = None,
     rtol: float = 1e-4,
 ) -> None:
     """Check carbon budget: nC + nCplus + nCO <= X_C_tot * nH.
@@ -71,8 +71,9 @@ def check_carbon_budget(
         Total CO density [cm^-3]
     nH : Quantity
         H nuclei density [cm^-3]
-    X_C_tot : float, optional
-        Total carbon abundance. If None, uses value from _constants.
+    X_C_tot : float or ndarray, optional
+        Total carbon abundance (scalar or per-cell flattened/3D array).
+        If None, uses value from _constants.
     rtol : float
         Relative tolerance
 
@@ -91,8 +92,11 @@ def check_carbon_budget(
     nco_flat = nco_total.to('cm^-3').magnitude.flatten()
     nH_flat = nH.to('cm^-3').magnitude.flatten()
 
+    x_c_arr = np.asarray(X_C_tot, dtype=float)
+    if x_c_arr.ndim > 0:
+        x_c_arr = x_c_arr.reshape(-1)
     n_C_total = nC_flat + nCplus_flat + nco_flat
-    n_C_max = X_C_tot * nH_flat
+    n_C_max = x_c_arr * nH_flat
 
     excess = n_C_total - n_C_max
     rel_excess = excess / np.maximum(n_C_max, 1e-30)
@@ -182,6 +186,7 @@ def validate_chemistry_state(
     nC: Quantity = None,
     nCplus: Quantity = None,
     nco_total: Quantity = None,
+    X_C_tot: float | np.ndarray | None = None,
     check_h: bool = True,
     check_c: bool = True,
     check_pd: bool = False,
@@ -237,7 +242,7 @@ def validate_chemistry_state(
         check_hydrogen_conservation(nH2, nHI, nH, rtol=rtol)
 
     if check_c and nC is not None and nCplus is not None and nco_total is not None:
-        check_carbon_budget(nC, nCplus, nco_total, nH, rtol=rtol)
+        check_carbon_budget(nC, nCplus, nco_total, nH, X_C_tot=X_C_tot, rtol=rtol)
 
     if check_pd:
         if n_ice_act_max is None or n_ice_act is None or k_pd_surf is None or R_pd is None:

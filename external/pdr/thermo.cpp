@@ -388,8 +388,10 @@ double Thermo::CoolingCOR(const double xCO, const double nHI, const double nH2,
                                           nhalfCO_, T, log_NCOeff);
   const double nhalf = pow(10, log_nhalf);
   /* alpha*/
+  const double log_NCOeff_alpha =
+      (log_NCOeff < NeffCO_[lenNeffCO_ - 1]) ? log_NCOeff : NeffCO_[lenNeffCO_ - 1];
   const double alpha = Interp::LP2Di_(TCO_, NeffCO_, lenTCO_, iT0, iNeff0,
-                                      alphaCO_, T, log_NCOeff);
+                                      alphaCO_, T, log_NCOeff_alpha);
   const double inv_LCO = 1./L0 + neff/LLTE
                          + 1./L0 * pow(neff/nhalf, alpha) * (1. - nhalf*L0/LLTE);
   return (1./inv_LCO) * neff * xCO * facT;
@@ -435,7 +437,10 @@ double Thermo::CoolingCORCell::EvalUnitXCO(const double NCOeff) const {
   const double LLTE = pow(10, log_LLTE);
   const double log_nhalf = Interp::LinearInterp_(y0, y1, nhalf_1d[iNeff0], nhalf_1d[iNeff0 + 1], log_NCOeff);
   const double nhalf = pow(10, log_nhalf);
-  const double alpha = Interp::LinearInterp_(y0, y1, alpha_1d[iNeff0], alpha_1d[iNeff0 + 1], log_NCOeff);
+  const double log_NCOeff_alpha =
+      (log_NCOeff < NeffCO_[lenNeffCO_ - 1]) ? log_NCOeff : NeffCO_[lenNeffCO_ - 1];
+  const double alpha = Interp::LinearInterp_(
+      y0, y1, alpha_1d[iNeff0], alpha_1d[iNeff0 + 1], log_NCOeff_alpha);
   const double inv_LCO = inv_L0 + neff / LLTE
                          + inv_L0 * pow(neff / nhalf, alpha) * (1. - nhalf * L0 / LLTE);
   return (1. / inv_LCO) * neff_facT;

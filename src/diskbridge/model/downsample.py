@@ -41,6 +41,13 @@ def _coarsened_edges(
         ncell = int(edges.size - 1)
         f = int(factors[axis])
         remainder = ncell % f
+        if axis == "phi" and remainder != 0:
+            span_rad = float((edges[-1] - edges[0]).to("radian").magnitude)
+            if np.isclose(span_rad, 2.0 * np.pi, rtol=1.0e-6, atol=1.0e-6):
+                raise ValueError(
+                    f"Cannot downsample full-2pi phi axis of length {ncell} by factor {f} "
+                    "without breaking azimuthal periodicity"
+                )
         nuse = ncell - remainder
         if nuse <= 0:
             raise ValueError(
@@ -100,7 +107,7 @@ def _field_weight(
     volumes: np.ndarray,
     density: np.ndarray | None,
 ) -> np.ndarray:
-    if name in {"vr", "vtheta", "vphi", "vx", "vy", "vz"} and density is not None:
+    if name in {"vr", "vtheta", "vphi", "vx", "vy", "vz", "temperature"} and density is not None:
         return volumes * np.maximum(density, 0.0)
     return volumes
 
@@ -117,9 +124,10 @@ def downsample_model(
     cells. If an axis length is not divisible by ``factor``, incomplete leftover
     cells are dropped from the high-index edge of that axis before coarsening.
     For the spherical radial axis, this preserves the inner domain and drops the
-    outermost leftover radial cells. On spherical meshes, scalar fields are
-    volume-weighted. Velocity fields are density-weighted when a gas density
-    field is available.
+    outermost leftover radial cells. Full 2*pi azimuthal axes must be
+    divisible by ``factor`` so periodicity is preserved. On spherical meshes,
+    density and general scalar fields are volume-weighted, while temperature
+    and velocity fields are mass-weighted when a gas density field is available.
 
     Parameters
     ----------

@@ -381,3 +381,49 @@ class TestGOW17Fig2Regression:
 
         assert np.all(C_solved <= X_C_TOT * 1.01), "Solved carbon exceeds total budget"
         assert np.all(C_neutral_ghost >= -1e-10), "Negative neutral C (carbon budget violated)"
+
+
+def test_slab_actual_uv_diagnostics_and_zd_scaling():
+    """Slab UV diagnostics include dust attenuation and Zd != 1 does not double-scale Av."""
+    NH = np.geomspace(1.0e19, 1.0e22, 8)
+    radm, Av_db = build_model(1.0e4, NH, chi0=1.0)
+    Zd = 0.25
+    config = {
+        "mode": "equilibrium",
+        "temperature": {"mode": "computed", "initial": "gas_temperature"},
+        "tmax": "6.32e16 s",
+        "tmin": "3.16e12 s",
+        "b_kms": 3.0,
+        "logNH": True,
+        "field_geo": 0,
+        "isdust": True,
+        "NCOeff_global": True,
+        "bCO_L": True,
+        "ion_rate": "2e-16 1/s",
+        "gradv": 9.0e-14,
+        "Leff_CO_max": 3.0e20,
+        "reltol": 1.0e-2,
+        "Zd": Zd,
+        "Zg": 1.0,
+        "shielding_max_iter": 10,
+    }
+    res = run_chemistry(radm, model="gow17_slab_equilibrium", config=config, write=False)
+    NH_slab = res.fields["NH_slab"].to("cm^-2").magnitude.reshape(-1)
+    Av_eff = NH_slab * Zd / 1.87e21
+    np.testing.assert_allclose(Av_eff[0], float(Av_db.magnitude[0]), rtol=1.0e-12)
+    assert float(res.meta["NH_total"]) == pytest.approx(float(NH[-1] / Zd), rel=1.0e-12)
+    np.testing.assert_allclose(
+        res.fields["G_CO_diss_actual"].magnitude.reshape(-1),
+        np.exp(-3.88 * Av_eff) * res.fields["theta_co"].magnitude.reshape(-1),
+        rtol=1.0e-12,
+    )
+    np.testing.assert_allclose(
+        res.fields["G_C_ion_actual"].magnitude.reshape(-1),
+        np.exp(-3.76 * Av_eff) * res.fields["theta_c"].magnitude.reshape(-1),
+        rtol=1.0e-12,
+    )
+    np.testing.assert_allclose(
+        res.fields["G_H2_diss_actual"].magnitude.reshape(-1),
+        np.exp(-4.18 * Av_eff) * res.fields["theta_h2"].magnitude.reshape(-1),
+        rtol=1.0e-12,
+    )

@@ -142,8 +142,9 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
     Tdust0 = _uniform_scalar("Tdust", Tdust_K)
     T0 = _uniform_scalar("Tgas", T_K) if const_temp else float(T_K.reshape(-1)[0])
 
+    Zd = float(cfg["Zd"])
     Av_flat = np.asarray(Av_arr, dtype=np.float64).reshape(-1)
-    NH_grid = Av_flat * 1.87e21
+    NH_grid = (Av_flat * 1.87e21 / Zd) if Zd > 0.0 else (Av_flat * 1.87e21)
     positive_NH = NH_grid[np.isfinite(NH_grid) & (NH_grid > 0.0)]
     if positive_NH.size == 0:
         raise ValueError(f"{_MODEL_NAME} requires positive finite Av values")
@@ -173,7 +174,6 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
     ion_rate_s = Quantity(cfg["ion_rate"]).to("1/s").magnitude
     ion_rate_arr = np.full(ncells, float(ion_rate_s), dtype=np.float64)
     Zg = float(cfg["Zg"])
-    Zd = float(cfg["Zd"])
     reltol = float(cfg["reltol"])
     tolfac = float(cfg["tolfac"])
     tmin = _maybe_quantity_to_float(cfg["tmin"], "s")
@@ -190,18 +190,12 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
         ncells=ncells,
     )
     co_sigma_d_per_H_ref = (
-        _maybe_quantity_to_float(cfg["dust"]["sigma_d_ISM_ref"], "cm^2")
+        _maybe_quantity_to_float(cfg["dust"]["sigma_d_ISM_ref"], "cm^2") * Zd
         if enable_co_phase
         else 0.0
     )
 
     abstol = _build_gow17_abstol(cfg)
-    abstol[I_E] = float(
-        _cv_cold(
-            np.asarray([0.1], dtype=np.float64),
-            np.asarray([0.0], dtype=np.float64),
-        )[0]
-    )
 
     slab = _gow17.solve_slab_1d_equilibrium(
         nH=float(nH0),
@@ -321,7 +315,18 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
         F_CRUV_CO_pdes_arr.reshape(shape) if enable_co_phase else 0.0
     )
     incident_face_chi = 0.5 * native_G0
-    G_CO = incident_face_chi * theta_co_arr
+    if bool(cfg["isdust"]):
+        av_eff = (NH_slab_arr * Zd / 1.87e21) * (2.0 if field_geo == 1 else 1.0)
+        dust_co = np.exp(-3.88 * av_eff)
+        dust_c = np.exp(-3.76 * av_eff)
+        dust_h2 = np.exp(-4.18 * av_eff)
+    else:
+        dust_co = 1.0
+        dust_c = 1.0
+        dust_h2 = 1.0
+    G_CO = incident_face_chi * dust_co * theta_co_arr
+    G_C_actual = incident_face_chi * dust_c * theta_c_arr
+    G_H2_actual = incident_face_chi * dust_h2 * theta_h2_arr
     fields = {
         "co_ice": Quantity(y_out[..., I_CO_ICE] * nH_cm3, "cm^-3"),
         "Tgas": Quantity(T_out, "K"),
@@ -341,8 +346,8 @@ def run_gow17_slab_equilibrium(rad: "RadModel", config: dict) -> ChemistryResult
         "theta_c": Quantity(theta_c_arr, "dimensionless"),
         "chi_eff": Quantity(G_CO, "dimensionless"),
         "G_CO_diss_actual": Quantity(G_CO, "dimensionless"),
-        "G_C_ion_actual": Quantity(incident_face_chi * theta_c_arr, "dimensionless"),
-        "G_H2_diss_actual": Quantity(incident_face_chi * theta_h2_arr, "dimensionless"),
+        "G_C_ion_actual": Quantity(G_C_actual, "dimensionless"),
+        "G_H2_diss_actual": Quantity(G_H2_actual, "dimensionless"),
         "F_CRUV_CO_pdes": Quantity(
             (
                 F_CRUV_CO_pdes_arr.reshape(shape)

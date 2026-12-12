@@ -206,6 +206,42 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Fixed
 
+- `compute_escape_probabilities_healpix` in `diskbridge.radmc3d.line_transfer`
+  now evaluates `_beta_of_tau(2.0 * tau_ray)` on each one-sided ray's
+  line-center optical depth so constant velocity gradients recover the full
+  Sobolev escape probability `(1 - exp(-tau_Sob)) / tau_Sob`, and bumps the
+  external non-LTE checkpoint fingerprint version to `4`.
+- `compute_gradv_nh_weighted` in `diskbridge.chemistry.shielding` now includes
+  the azimuthal projection factor `|n . e_phi|` in Keplerian shear
+  (`q * Omega * |n . e_R| * |n . e_phi|`).
+- `Model._apply_rescaling()` now rescales `gas["pressure"]` by
+  `mass_scale**2 / length_scale**4` and rescales `disk.parameters` (`r0`,
+  `sigma0`, `cs`, `kinematicviscosity`), while dust settling and radial dust
+  transport resolve both `"mstar"` and `"MSTAR"` and fall back to
+  `model.mass_scale * solar_mass` with explicit units.
+- `DustDistribution._compute_mass_fractions()` now handles the `p = 4.0`
+  power-law limit analytically without `0 / 0`, and `downsample_model()` now
+  mass-weights `temperature` and rejects non-divisible `phi` downsampling on
+  full-`2*pi` azimuthal meshes.
+- `abundance_switches.compute_vertical_cd_cm2()` now integrates toward the
+  nearest vertical boundary (`+z` or `-z`), and
+  `pinte_switches.apply_photodesorption_escape()` smoothly restores abundances
+  from complete freeze-out (`eps_frz = 0.0`).
+- `Gow17TimeStepper` now evaluates shielding Doppler widths from the evolved
+  gas temperature in `temperature.mode = "computed"` and initializes `I_E` on
+  warm starts from constant-temperature states; `gow17` thermal diagnostics now
+  include negative `GDust` as `thermal_heating_dust`, and
+  `validate_chemistry_state()` accepts per-cell or scaled `X_C_tot`.
+- 1-D shielding (`compute_pdr_shielding_1d`, `compute_co_shielding_1d`) with
+  `outer = "both"` now averages coherent min-side and max-side evaluations.
+- Native GOW17 C++ interpolation (`Interp::LinearInterpIndex_`,
+  `Shielding::LinearInterpIndex`) no longer returns `-1` at `x == xarr[0]`,
+  and Omukai+2010 CO cooling clamps `alpha` at `log10(N_CO_eff) = 19` to
+  preserve the high-density LTE plateau.
+- `gow17_slab_equilibrium` now enables `ode.IsDustCooling(true)` and
+  `ode.SetZgd(Zd)`, keeps the default `abstol[I_E]` energy tolerance, scales
+  `NH_grid` by `1 / Zd` and `co_sigma_d_per_H_ref` by `Zd`, and includes dust
+  attenuation in `G_*_actual` diagnostics.
 - Velocity-coherent spherical column integration
   (`compute_velocity_coherent_columns_healpix`) now checks `r_edges[0]` at
   `ir == 0` and supports explicit `spherical_inner_boundary` (`"vacuum_cavity"`

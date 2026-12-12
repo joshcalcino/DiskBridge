@@ -47,6 +47,7 @@ from diskbridge.chemistry.models.gow17.model import (
     _should_log_visser_linewidth_info,
     _slab_av_flat_or_none,
     _shielding_b_grid_or_none,
+    _state_temperature_from_y,
     _warn_if_co_phase_settings_ignored,
     _model_microturbulence_grid_kms,
 )
@@ -260,15 +261,21 @@ class Gow17TimeStepper:
             self.y_state[:, I_CO_ICE] = 0.0
         self.y_state[:, :] = self._project_state(self.y_state)
 
-        if not self.const_temp and (y_prev is None):
-            T_flat = np.clip(
-                _as_cgs_f64(Tgas, "K"),
-                float(self.temperature_cfg["Tgas_floor"]),
-                float(self.temperature_cfg["Tgas_ceiling"]),
-            ).reshape(self.ncells)
-            xe0 = _electron_abundance(self.y_state)
-            Cv0 = _cv_cold(self.y_state[:, I_H2], xe0)
-            self.y_state[:, I_E] = Cv0 * T_flat
+        if not self.const_temp:
+            needs_energy = (
+                np.ones(self.ncells, dtype=bool)
+                if y_prev is None
+                else (self.y_state[:, I_E] <= 0.0) | (~np.isfinite(self.y_state[:, I_E]))
+            )
+            if np.any(needs_energy):
+                T_flat = np.clip(
+                    _as_cgs_f64(Tgas, "K"),
+                    float(self.temperature_cfg["Tgas_floor"]),
+                    float(self.temperature_cfg["Tgas_ceiling"]),
+                ).reshape(self.ncells)
+                xe0 = _electron_abundance(self.y_state[needs_energy])
+                Cv0 = _cv_cold(self.y_state[needs_energy, I_H2], xe0)
+                self.y_state[needs_energy, I_E] = Cv0 * T_flat[needs_energy]
 
         self.eq_tmin_s = _maybe_quantity_to_float(cfg["tmin"], "s")
         self.eq_tmax_s = _maybe_quantity_to_float(cfg["tmax"], "s")
@@ -345,19 +352,33 @@ class Gow17TimeStepper:
         )
         Tdust_flat = self.Tdust_gd_flat
 
+        t_floor = float(self.temperature_cfg["Tgas_floor"])
+        t_ceiling = float(self.temperature_cfg["Tgas_ceiling"])
         if self.temperature_mode == "dust":
-            Tgas = rad.ensure_dust_temperature()
+            T_flat = np.clip(
+                _as_cgs_f64(rad.ensure_dust_temperature(), "K"),
+                t_floor,
+                t_ceiling,
+            ).reshape(self.ncells)
         else:
-            Tgas = _initial_gas_temperature(
-                rad,
-                rad.ensure_dust_temperature(),
-                self.temperature_cfg,
+            T_flat = _state_temperature_from_y(
+                y_state,
+                t_floor=t_floor,
+                t_ceiling=t_ceiling,
             )
-        T_flat = np.clip(
-            _as_cgs_f64(Tgas, "K"),
-            float(self.temperature_cfg["Tgas_floor"]),
-            float(self.temperature_cfg["Tgas_ceiling"]),
-        ).reshape(self.ncells)
+            missing_energy = (y_state[:, I_E] <= 0.0) | (~np.isfinite(y_state[:, I_E]))
+            if np.any(missing_energy):
+                T_init = _initial_gas_temperature(
+                    rad,
+                    rad.ensure_dust_temperature(),
+                    self.temperature_cfg,
+                )
+                T_init_flat = np.clip(
+                    _as_cgs_f64(T_init, "K"),
+                    t_floor,
+                    t_ceiling,
+                ).reshape(self.ncells)
+                T_flat[missing_energy] = T_init_flat[missing_energy]
         ensure_microturbulence_field(self.rad.model, diskbridge.params)
         v_turb_grid_kms = _model_microturbulence_grid_kms(self.rad, self.shape)
         (

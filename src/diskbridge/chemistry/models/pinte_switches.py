@@ -220,10 +220,14 @@ def apply_photodesorption_escape(
                 w_eff = w * has_freeze
                 F = freeze_factor
                 F_new = F + w_eff * (1.0 - F)
-                ratio_F = np.ones_like(F, dtype=float)
-                positive = F > 0.0
-                ratio_F[positive] = F_new[positive] / F[positive]
-                X *= ratio_F
+                X_new = np.asarray(X, dtype=float).copy()
+                positive = has_freeze & (F > 0.0)
+                if np.any(positive):
+                    X_new[positive] = X_new[positive] * (F_new[positive] / F[positive])
+                zero_frozen = has_freeze & (~positive)
+                if np.any(zero_frozen):
+                    X_new[zero_frozen] = float(X0) * F_new[zero_frozen]
+                X = X_new
 
         mask_pdes = chi_over_nH > log_thr_pdes
     else:

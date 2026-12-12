@@ -91,6 +91,122 @@ def column_to_outer_boundary_1d(
     return np.ascontiguousarray(N, dtype=np.float64)
 
 
+def _effective_b_kms(
+    column: np.ndarray,
+    column_b2: np.ndarray,
+    fallback_b_kms: float,
+) -> np.ndarray:
+    """Return column-weighted effective Doppler parameter [km/s]."""
+    return np.sqrt(
+        np.divide(
+            column_b2,
+            column,
+            out=np.full_like(column, float(fallback_b_kms) ** 2),
+            where=column > N_SHIELD_MIN,
+        )
+    )
+
+
+def _pdr_shielding_one_side(
+    mesh,
+    *,
+    axis_name: str,
+    axis_index: int,
+    nH2_cgs: np.ndarray,
+    nC_cgs: np.ndarray,
+    nCO_cgs: Optional[np.ndarray],
+    visser: Optional[VisserShielding],
+    b_H2_kms: float,
+    b_CO_kms: Optional[float],
+    b_H2_grid: Optional[np.ndarray],
+    b_CO_grid: Optional[np.ndarray],
+    side: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate (theta_h2, theta_co, theta_c) along one 1-D boundary side."""
+    from diskbridge.chemistry.shielding.h2_db96 import h2_self_shielding_db96
+
+    N_H2 = column_to_outer_boundary_1d(
+        mesh, nH2_cgs, axis_name=axis_name, axis_index=axis_index, outer=side
+    )
+    N_C = column_to_outer_boundary_1d(
+        mesh, nC_cgs, axis_name=axis_name, axis_index=axis_index, outer=side
+    )
+
+    if b_H2_grid is not None:
+        N_H2_b2 = column_to_outer_boundary_1d(
+            mesh,
+            nH2_cgs * b_H2_grid * b_H2_grid,
+            axis_name=axis_name,
+            axis_index=axis_index,
+            outer=side,
+        )
+        b_H2_eff = _effective_b_kms(N_H2, N_H2_b2, b_H2_kms)
+    else:
+        b_H2_eff = float(b_H2_kms)
+
+    theta_h2 = h2_self_shielding_db96(N_H2, b5=b_H2_eff)
+
+    theta_co = np.ones_like(nH2_cgs, dtype=np.float64)
+    if visser is not None:
+        assert nCO_cgs is not None
+        N_CO = column_to_outer_boundary_1d(
+            mesh, nCO_cgs, axis_name=axis_name, axis_index=axis_index, outer=side
+        )
+        if b_CO_grid is not None:
+            N_CO_b2 = column_to_outer_boundary_1d(
+                mesh,
+                nCO_cgs * b_CO_grid * b_CO_grid,
+                axis_name=axis_name,
+                axis_index=axis_index,
+                outer=side,
+            )
+            b_eff = _effective_b_kms(N_CO, N_CO_b2, float(b_CO_kms))
+            theta_co = visser.theta_interpolated_b("co", N_CO, N_H2, b_eff)
+        else:
+            theta_co = visser.theta("co", N_CO, N_H2, b_kms=float(b_CO_kms))
+
+    AH2 = 1.17e-8
+    tau_H2 = 1.2e-14 * 2.0 * N_H2
+    y = AH2 * tau_H2
+    ry = np.exp(-y) / (1.0 + y)
+    rc = np.exp(-1.6e-17 * N_C)
+    theta_c = rc * ry
+    return theta_h2, theta_co, theta_c
+
+
+def _co_shielding_one_side(
+    mesh,
+    *,
+    axis_name: str,
+    axis_index: int,
+    visser: VisserShielding,
+    nCO_cgs: np.ndarray,
+    nH2_cgs: np.ndarray,
+    b_CO_kms: float,
+    b_CO_grid: Optional[np.ndarray],
+    side: str,
+) -> np.ndarray:
+    """Evaluate Visser CO shielding along one 1-D boundary side."""
+    N_H2 = column_to_outer_boundary_1d(
+        mesh, nH2_cgs, axis_name=axis_name, axis_index=axis_index, outer=side
+    )
+    N_CO = column_to_outer_boundary_1d(
+        mesh, nCO_cgs, axis_name=axis_name, axis_index=axis_index, outer=side
+    )
+
+    if b_CO_grid is not None:
+        N_CO_b2 = column_to_outer_boundary_1d(
+            mesh,
+            nCO_cgs * b_CO_grid * b_CO_grid,
+            axis_name=axis_name,
+            axis_index=axis_index,
+            outer=side,
+        )
+        b_eff = _effective_b_kms(N_CO, N_CO_b2, b_CO_kms)
+        return visser.theta_interpolated_b("co", N_CO, N_H2, b_eff)
+    return visser.theta("co", N_CO, N_H2, b_kms=float(b_CO_kms))
+
+
 def compute_pdr_shielding_1d(
     mesh,
     nH: np.ndarray,
@@ -179,74 +295,38 @@ def compute_pdr_shielding_1d(
     shape = tuple(nH_cgs.shape)
     axis_name, axis_index = effective_1d_axis(mesh, shape)
 
-    N_H2 = column_to_outer_boundary_1d(
-        mesh, nH2_cgs, axis_name=axis_name, axis_index=axis_index, outer=outer
-    )
-    N_C = column_to_outer_boundary_1d(
-        mesh, nC_cgs, axis_name=axis_name, axis_index=axis_index, outer=outer
-    )
-
-    from diskbridge.chemistry.shielding.h2_db96 import h2_self_shielding_db96
-
     if b_H2_kms is None:
         raise ValueError("b_H2_kms is required for H2 self-shielding")
-    if b_H2_grid is not None:
-        N_H2_b2 = column_to_outer_boundary_1d(
+    if visser is not None and b_CO_kms is None:
+        raise ValueError("b_CO_kms is required for scalar CO shielding" if b_CO_grid is None else "b_CO_kms is required when b_CO_kms_grid is supplied")
+
+    sides = ("min", "max") if outer == "both" else (outer,)
+    acc_h2 = np.zeros_like(nH_cgs, dtype=np.float64)
+    acc_co = np.zeros_like(nH_cgs, dtype=np.float64)
+    acc_c = np.zeros_like(nH_cgs, dtype=np.float64)
+    for side in sides:
+        th2_s, tco_s, tc_s = _pdr_shielding_one_side(
             mesh,
-            nH2_cgs * b_H2_grid * b_H2_grid,
             axis_name=axis_name,
             axis_index=axis_index,
-            outer=outer,
+            nH2_cgs=nH2_cgs,
+            nC_cgs=nC_cgs,
+            nCO_cgs=nCO_cgs,
+            visser=visser,
+            b_H2_kms=float(b_H2_kms),
+            b_CO_kms=(None if b_CO_kms is None else float(b_CO_kms)),
+            b_H2_grid=b_H2_grid,
+            b_CO_grid=b_CO_grid,
+            side=side,
         )
-        b_H2_eff = np.sqrt(
-            np.divide(
-                N_H2_b2,
-                N_H2,
-                out=np.full_like(N_H2, float(b_H2_kms) ** 2),
-                where=N_H2 > N_SHIELD_MIN,
-            )
-        )
-    else:
-        b_H2_eff = float(b_H2_kms)
+        acc_h2 += th2_s
+        acc_co += tco_s
+        acc_c += tc_s
 
-    theta_h2 = h2_self_shielding_db96(N_H2, b5=b_H2_eff)
-
-    theta_co = np.ones_like(nH_cgs, dtype=np.float64)
-    if visser is not None:
-        N_CO = column_to_outer_boundary_1d(
-            mesh, nCO_cgs, axis_name=axis_name, axis_index=axis_index, outer=outer
-        )
-        if b_CO_grid is not None:
-            if b_CO_kms is None:
-                raise ValueError("b_CO_kms is required when b_CO_kms_grid is supplied")
-            N_CO_b2 = column_to_outer_boundary_1d(
-                mesh,
-                nCO_cgs * b_CO_grid * b_CO_grid,
-                axis_name=axis_name,
-                axis_index=axis_index,
-                outer=outer,
-            )
-            b_eff = np.sqrt(
-                np.divide(
-                    N_CO_b2,
-                    N_CO,
-                    out=np.full_like(N_CO, float(b_CO_kms) ** 2),
-                    where=N_CO > N_SHIELD_MIN,
-                )
-            )
-            theta_co = visser.theta_interpolated_b("co", N_CO, N_H2, b_eff)
-        else:
-            if b_CO_kms is None:
-                raise ValueError("b_CO_kms is required for scalar CO shielding")
-            theta_co = visser.theta("co", N_CO, N_H2, b_kms=float(b_CO_kms))
-
-    AH2 = 1.17e-8
-    tau_H2 = 1.2e-14 * 2.0 * N_H2
-    y = AH2 * tau_H2
-    ry = np.exp(-y) / (1.0 + y)
-    rc = np.exp(-1.6e-17 * N_C)
-    theta_c = rc * ry
-
+    inv_n = 1.0 / len(sides)
+    theta_h2 = acc_h2 * inv_n
+    theta_co = acc_co * inv_n
+    theta_c = acc_c * inv_n
     theta_pdr = theta_h2 * theta_co
     chi_eff_pdr = chi_arr * theta_pdr
     return theta_h2, theta_co, theta_c, theta_pdr, chi_eff_pdr
@@ -319,31 +399,20 @@ def compute_co_shielding_1d(
     shape = tuple(nH_cgs.shape)
     axis_name, axis_index = effective_1d_axis(mesh, shape)
 
-    N_H2 = column_to_outer_boundary_1d(
-        mesh, nH2_cgs, axis_name=axis_name, axis_index=axis_index, outer=outer
-    )
-    N_CO = column_to_outer_boundary_1d(
-        mesh, nCO_cgs, axis_name=axis_name, axis_index=axis_index, outer=outer
-    )
-
-    if b_CO_grid is not None:
-        N_CO_b2 = column_to_outer_boundary_1d(
+    sides = ("min", "max") if outer == "both" else (outer,)
+    acc_co = np.zeros_like(nH_cgs, dtype=np.float64)
+    for side in sides:
+        acc_co += _co_shielding_one_side(
             mesh,
-            nCO_cgs * b_CO_grid * b_CO_grid,
             axis_name=axis_name,
             axis_index=axis_index,
-            outer=outer,
+            visser=visser,
+            nCO_cgs=nCO_cgs,
+            nH2_cgs=nH2_cgs,
+            b_CO_kms=float(b_CO_kms),
+            b_CO_grid=b_CO_grid,
+            side=side,
         )
-        b_eff = np.sqrt(
-            np.divide(
-                N_CO_b2,
-                N_CO,
-                out=np.full_like(N_CO, float(b_CO_kms) ** 2),
-                where=N_CO > N_SHIELD_MIN,
-            )
-        )
-        theta_co = visser.theta_interpolated_b("co", N_CO, N_H2, b_eff)
-    else:
-        theta_co = visser.theta("co", N_CO, N_H2, b_kms=float(b_CO_kms))
+    theta_co = acc_co / len(sides)
     chi_eff = chi_arr * theta_co
     return theta_co, chi_eff

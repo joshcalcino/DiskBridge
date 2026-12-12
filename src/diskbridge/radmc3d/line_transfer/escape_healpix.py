@@ -1,10 +1,13 @@
 """HEALPix velocity-coherent escape-probability kernel (Numba, parallel).
 
-For each candidate cell, this module integrates the direction-dependent
-optical depth along each HEALPix ray out to the simulation boundary, with a
-Doppler overlap factor that suppresses contributions from cells whose
-projected velocity is offset from the absorbing cell by more than the line
-width. Per-direction beta values are then direction-averaged.
+For each candidate cell, this module integrates the one-sided,
+direction-dependent line-center optical depth ``tau_ray`` along each HEALPix
+ray out to the simulation boundary, with a Doppler overlap factor that
+suppresses contributions from cells whose projected velocity is offset from the
+absorbing cell by more than the line width. Escape probabilities are evaluated
+as ``_beta_of_tau(2.0 * tau_ray)`` so that constant velocity gradients recover
+the exact Sobolev optical depth across the full resonance zone, and per-ray
+values are then direction-averaged.
 
 The DDA logic mirrors ``diskbridge.raytracing.dda`` but accumulates tau per line
 instead of a scalar molecular column. Integration starts at the cell center
@@ -334,7 +337,7 @@ def _integrate_velocity_coherent_cartesian(
                     out[c, k, m] = tau[m]
             else:
                 for m in range(nlin):
-                    beta_sum[m] += _beta_of_tau(tau[m])
+                    beta_sum[m] += _beta_of_tau(2.0 * tau[m])
 
         if reduction == 1:
             for m in range(nlin):
@@ -573,7 +576,7 @@ def _integrate_velocity_coherent_spherical(
                     out[c, k, m] = tau[m]
             else:
                 for m in range(nlin):
-                    beta_sum[m] += _beta_of_tau(tau[m])
+                    beta_sum[m] += _beta_of_tau(2.0 * tau[m])
 
         if reduction == 1:
             for m in range(nlin):
@@ -951,6 +954,12 @@ def compute_escape_probabilities_healpix(
     spherical_theta_boundary: str = "boundary_cell_to_rmax",
 ) -> np.ndarray:
     """Compute direction-averaged escape probability per candidate cell, per line.
+
+    Each HEALPix ray integrates the one-sided line-center optical depth
+    ``tau_ray`` from the cell center to the boundary, capturing the half-Gaussian
+    resonance integral ``0.5 * tau_Sob`` in a uniform velocity gradient, and
+    evaluates ``_beta_of_tau(2.0 * tau_ray)`` so that constant velocity
+    gradients recover ``(1 - exp(-tau_Sob)) / tau_Sob``.
 
     Parameters
     ----------

@@ -78,7 +78,7 @@ def compute_vertical_cd_cm2(mesh, nH_cm3: np.ndarray) -> np.ndarray:
     candidate_idx = np.argwhere(np.ones(shape, dtype=bool))
     cell_centers = tracer.cell_centers_xyz(candidate_idx)
 
-    dirs = np.asarray([[0.0, 0.0, 1.0]], dtype=np.float64)
+    dirs = np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]], dtype=np.float64)
 
     fields_stack = np.ascontiguousarray(nH_cm3[..., None], dtype=np.float64)
 
@@ -89,8 +89,8 @@ def compute_vertical_cd_cm2(mesh, nH_cm3: np.ndarray) -> np.ndarray:
         fields_stack,
     )
 
-    CD = N_all[0, :, 0].reshape(shape)
-    return CD
+    cd_flat = np.where(cell_centers[:, 2] >= 0.0, N_all[0, :, 0], N_all[0, :, 1])
+    return cd_flat.reshape(shape)
 
 
 def compute_abundance_layered_column(

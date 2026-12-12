@@ -1597,6 +1597,20 @@ def _dominant_process_id(rates: list[np.ndarray]) -> np.ndarray:
     return ids
 
 
+def _state_temperature_from_y(
+    y: np.ndarray,
+    *,
+    t_floor: float,
+    t_ceiling: float,
+) -> np.ndarray:
+    """Compute clipped gas temperature [K] from a GOW17 state array."""
+    xe = _electron_abundance(y)
+    Cv = _cv_cold(y[:, I_H2], xe)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        T_state = y[:, I_E] / Cv
+    return np.clip(T_state, float(t_floor), float(t_ceiling))
+
+
 _THERMO_HEATING_NAMES = (
     "cosmic_ray",
     "photoelectric",
@@ -1604,6 +1618,7 @@ _THERMO_HEATING_NAMES = (
     "h2_pump",
     "h2_diss",
 )
+_THERMO_HEATING_PROCESS_NAMES = _THERMO_HEATING_NAMES + ("dust",)
 _THERMO_COOLING_NAMES = (
     "cplus",
     "c",
@@ -1737,7 +1752,10 @@ def _compute_rhs_residual_diagnostics(
     thermo = thermo.reshape(rhs.shape[0], 15)
     heating = np.maximum(thermo[:, : len(_THERMO_HEATING_NAMES)], 0.0)
     cooling = np.maximum(thermo[:, len(_THERMO_HEATING_NAMES) :], 0.0)
-    heating_total = np.sum(heating, axis=1)
+    dust_cool_col = len(_THERMO_HEATING_NAMES) + _THERMO_COOLING_NAMES.index("dust")
+    dust_heating = np.maximum(-thermo[:, dust_cool_col], 0.0)
+    heating_all = np.column_stack([heating, dust_heating])
+    heating_total = np.sum(heating_all, axis=1)
     cooling_total = np.sum(cooling, axis=1)
     thermal_residual = rhs[:, I_E]
     fields["thermal_balance_residual"] = Quantity(thermal_residual.reshape(shape), "erg/s")
@@ -1746,10 +1764,11 @@ def _compute_rhs_residual_diagnostics(
 
     for i, name in enumerate(_THERMO_HEATING_NAMES):
         fields[f"thermal_heating_{name}"] = Quantity(heating[:, i].reshape(shape), "erg/s")
+    fields["thermal_heating_dust"] = Quantity(dust_heating.reshape(shape), "erg/s")
     for i, name in enumerate(_THERMO_COOLING_NAMES):
         fields[f"thermal_cooling_{name}"] = Quantity(cooling[:, i].reshape(shape), "erg/s")
 
-    heat_id = _dominant_process_id([heating[:, i] for i in range(heating.shape[1])])
+    heat_id = _dominant_process_id([heating_all[:, i] for i in range(heating_all.shape[1])])
     cool_id = _dominant_process_id([cooling[:, i] for i in range(cooling.shape[1])])
     fields["thermal_heating_dominant_id"] = Quantity(heat_id.reshape(shape), "dimensionless")
     fields["thermal_cooling_dominant_id"] = Quantity(cool_id.reshape(shape), "dimensionless")
@@ -1763,7 +1782,7 @@ def _compute_rhs_residual_diagnostics(
         "gow17_rhs_residual_Cplus_max": float(np.nanmax(rhs_resid[:, I_CP])) if rhs_resid.size else float("nan"),
         "rhs_residual_time_s": float(t_resid),
         "thermal_balance_residual_max_abs": float(np.nanmax(np.abs(thermal_residual))) if thermal_residual.size else float("nan"),
-        "thermal_heating_process_id_map": {i + 1: name for i, name in enumerate(_THERMO_HEATING_NAMES)},
+        "thermal_heating_process_id_map": {i + 1: name for i, name in enumerate(_THERMO_HEATING_PROCESS_NAMES)},
         "thermal_cooling_process_id_map": {i + 1: name for i, name in enumerate(_THERMO_COOLING_NAMES)},
     }
     return fields, diag
@@ -2519,10 +2538,16 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     if not enable_co_phase:
         y_guess[:, I_CO_ICE] = 0.0
 
-    if not const_temp and not warm_start:
-        xe0 = _electron_abundance(y_guess)
-        Cv0 = _cv_cold(y_guess[:, I_H2], xe0)
-        y_guess[:, I_E] = Cv0 * T_flat
+    if not const_temp:
+        needs_energy = (
+            np.ones(ncells, dtype=bool)
+            if not warm_start
+            else (y_guess[:, I_E] <= 0.0) | (~np.isfinite(y_guess[:, I_E]))
+        )
+        if np.any(needs_energy):
+            xe0 = _electron_abundance(y_guess[needs_energy])
+            Cv0 = _cv_cold(y_guess[needs_energy, I_H2], xe0)
+            y_guess[needs_energy, I_E] = Cv0 * T_flat[needs_energy]
 
     theta_h2_arr = np.ones(ncells, dtype=np.float64)
     theta_co_arr = np.ones(ncells, dtype=np.float64)
@@ -2574,11 +2599,11 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
     }
 
     def _state_temperature(y: np.ndarray) -> np.ndarray:
-        xe = _electron_abundance(y)
-        Cv = _cv_cold(y[:, I_H2], xe)
-        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-            T_state = y[:, I_E] / Cv
-        return np.clip(T_state, float(temperature_cfg["Tgas_floor"]), float(temperature_cfg["Tgas_ceiling"]))
+        return _state_temperature_from_y(
+            y,
+            t_floor=float(temperature_cfg["Tgas_floor"]),
+            t_ceiling=float(temperature_cfg["Tgas_ceiling"]),
+        )
 
     NCOeff_external_arr = np.zeros(ncells, dtype=np.float64)
     co_cooling_update_diagnostics: list[dict[str, float | int]] = []
@@ -3819,6 +3844,7 @@ def run_gow17(rad: "RadModel", config: dict) -> ChemistryResult:
             nC=nC,
             nCplus=nCplus,
             nco_total=Quantity(nco_gas.magnitude + nco_ice.magnitude, "cm^-3"),
+            X_C_tot=xCtot_flat,
             check_pd=False,
             rtol=float(reltol),
         )

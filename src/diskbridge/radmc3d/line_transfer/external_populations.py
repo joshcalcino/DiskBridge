@@ -329,7 +329,7 @@ def _checkpoint_fingerprint(
     collider_dens_cand: np.ndarray,
 ) -> dict:
     return {
-        "version": 3,
+        "version": 4,
         "species": species,
         "solver": "healpix_escape_probability_statistical_equilibrium",
         "nside": int(config.nside),

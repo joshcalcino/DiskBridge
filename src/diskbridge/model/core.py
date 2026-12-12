@@ -154,6 +154,10 @@ class Model:
                 elif name in ['vr', 'vphi', 'vz', 'vtheta']:
                     # Velocity: V = L/T -> scale by sqrt(M/L)
                     new_data = field.data * velocity_factor
+
+                elif name == 'pressure':
+                    # Pressure: P = rho * v^2 -> scale by mass_factor^2 / length_factor^4
+                    new_data = field.data * (mass_factor**2 / length_factor**4)
                 
                 elif name == 'temperature':
                     # Temperature: cutemp ~ M/L, so T -> T * (M/L)
@@ -169,6 +173,17 @@ class Model:
                         axis_order=field.axis_order,
                         attrs=field.attrs
                     )
+
+        if getattr(self, "disk", None) is not None and getattr(self.disk, "parameters", None):
+            disk_scale_factors = {
+                "r0": length_factor,
+                "sigma0": mass_factor / length_factor**2,
+                "cs": velocity_factor,
+                "kinematicviscosity": length_factor * velocity_factor,
+            }
+            for param_key, scale in disk_scale_factors.items():
+                if param_key in self.disk.parameters and self.disk.parameters[param_key] is not None:
+                    self.disk.parameters[param_key] = self.disk.parameters[param_key] * scale
 
     def _clone_metadata(self, mesh: Mesh) -> "Model":
         """Create a new Model sharing this model's metadata and scales on ``mesh``."""

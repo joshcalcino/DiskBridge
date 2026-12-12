@@ -108,6 +108,8 @@ static py::dict solve_slab_1d_equilibrium(
     ode.SetDpah(Zd);
     ode.SetDh2gr(Zd);
     ode.SetTdust(Tdust);
+    ode.IsDustCooling(true);
+    ode.SetZgd(Zd);
 
     ode.SetfH2gr(fH2gr);
     ode.SetfHplusgr(fHplusgr);

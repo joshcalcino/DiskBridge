@@ -508,21 +508,21 @@ class DustDistribution:
         
         Following fargo2radmc3d formalism:
         frac[i] = (a[i+1]^(4-p) - a[i]^(4-p)) / (amax^(4-p) - amin^(4-p))
+        with analytic log-ratio limit for p == 4.
         """
-        edges = self.bin_edges.magnitude
-        p = self.power_index
-        
-        # Compute normalization factor
-        norm = edges[-1]**(4.0 - p) - edges[0]**(4.0 - p)
-        
-        # Compute fraction for each bin
-        fractions = np.zeros(self.nbin)
-        for i in range(self.nbin):
-            fractions[i] = (edges[i+1]**(4.0 - p) - edges[i]**(4.0 - p)) / norm
-            
+        edges = np.asarray(self.bin_edges.magnitude, dtype=float)
+        p = float(self.power_index)
+        exponent = 4.0 - p
+
+        if abs(exponent) < 1.0e-10:
+            fractions = np.log(edges[1:] / edges[:-1]) / np.log(edges[-1] / edges[0])
+        else:
+            norm = edges[-1] ** exponent - edges[0] ** exponent
+            fractions = (edges[1:] ** exponent - edges[:-1] ** exponent) / norm
+
         # Verify normalization
         assert np.abs(np.sum(fractions) - 1.0) < 1e-10, "Mass fractions don't sum to 1"
-        
+
         return fractions
         
 class DustComponent:
@@ -1396,9 +1396,15 @@ class Dust(SubModel):
             T0 = (mu * m_H / k_B) * (P0 / rho_g0)
         
         # Get stellar mass
-        M_star = units('solar_mass')
-        if hasattr(self.parent, 'variables') and 'mstar' in self.parent.variables:
-            M_star = self.parent.variables['mstar']
+        variables = getattr(self.parent, "variables", {}) or {}
+        if "mstar" in variables:
+            M_star = variables["mstar"]
+        elif "MSTAR" in variables:
+            M_star = variables["MSTAR"]
+        else:
+            M_star = float(getattr(self.parent, "mass_scale", 1.0)) * units("solar_mass")
+        if not hasattr(M_star, "to"):
+            M_star = float(M_star) * units("solar_mass")
         
         # Compute Keplerian frequency at r
         r = self.parent.mesh.centers('r')

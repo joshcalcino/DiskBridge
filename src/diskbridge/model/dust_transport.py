@@ -1479,7 +1479,13 @@ def apply_radial_dust_transport(
         units("k_B") * background.temperature / (mu * units("m_H"))
     ).to("cm/s")
     if stellar_mass is None:
-        stellar_mass = model.variables.get("mstar", units("solar_mass"))
+        variables = getattr(model, "variables", {}) or {}
+        if "mstar" in variables:
+            stellar_mass = variables["mstar"]
+        elif "MSTAR" in variables:
+            stellar_mass = variables["MSTAR"]
+        else:
+            stellar_mass = float(getattr(model, "mass_scale", 1.0)) * units("solar_mass")
     if not hasattr(stellar_mass, "to"):
         stellar_mass = float(stellar_mass) * units("solar_mass")
     stellar_mass = stellar_mass.to("g")

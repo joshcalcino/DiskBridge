@@ -430,7 +430,7 @@ def compute_gradv_nh_weighted(
     The effective gradient per direction is:
         g_eff = sqrt(g_shear^2 + g_turb^2)
     where:
-        g_shear = q * Omega * |n . eR|  (disk shear)
+        g_shear = q * Omega * |n . eR| * |n . ephi|  (disk shear)
         g_turb = sigma_turb / (f_corr * L_cell)  (turbulent floor)
     
     Directions are weighted by escape probability:
@@ -449,9 +449,14 @@ def compute_gradv_nh_weighted(
     w_sum = w.sum(axis=1, keepdims=True)
     w = w / np.maximum(w_sum, eps)
     
+    ephi = np.zeros_like(eR)
+    ephi[:, 0] = -eR[:, 1]
+    ephi[:, 1] = eR[:, 0]
+
     nR = np.abs(eR @ dirs.T)
-    
-    g_shear = q * Omega[:, None] * nR
+    nphi = np.abs(ephi @ dirs.T)
+
+    g_shear = q * Omega[:, None] * nR * nphi
     
     g_turb = sigma_turb / (f_corr * np.maximum(L_cell, eps))
     

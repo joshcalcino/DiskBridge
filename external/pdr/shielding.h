@@ -41,14 +41,14 @@ class Shielding {
 		 * i+1.*/
 		static int LinearInterpIndex(const int len, const double xarr[], 
                                  const double x){
-      int i = 0;
-      if ( x < xarr[0]) {
+      if (!(x > xarr[0])) {
         return 0;
-      } else if ( x > xarr[len-1]) {
-        return len-2;
+      } else if (x >= xarr[len - 1]) {
+        return len - 2;
       } else {
-        for (i=0; x>xarr[i]; i++) {}
-        return i-1;
+        int i = 1;
+        for (; x > xarr[i]; i++) {}
+        return i - 1;
       }
     }
 
