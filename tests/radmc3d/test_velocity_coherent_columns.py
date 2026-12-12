@@ -382,112 +382,38 @@ def test_axisymmetric_2d_spherical_rotates_keplerian_velocity_and_matches_3d():
 
     v_k = 1.0 / np.sqrt(r_centers)
     a_val = 0.08 * v_k[:, None, None]
-
     # In 2D nphi=1, cell center is phi_c = pi, where e_phi = (0, -1, 0).
     v_2d = np.zeros((r_centers.size, 1, 1, 3), dtype=np.float64)
     v_2d[:, 0, 0, 1] = -v_k
-
-    # In 3D, each wedge stores v_phi = v_k at its cell center phi_c.
     v_3d = np.zeros((r_centers.size, 1, nphi_3d, 3), dtype=np.float64)
     v_3d[:, 0, :, 0] = -v_k[:, None] * np.sin(phi_centers_3d)[None, :]
     v_3d[:, 0, :, 1] = v_k[:, None] * np.cos(phi_centers_3d)[None, :]
 
     sph_mesh = SimpleNamespace(coord_system="spherical")
-    tracer_2d = SimpleNamespace(
-        r_edges=r_edges,
-        theta_edges=theta_edges,
-        phi_edges=np.array([0.0, 2.0 * np.pi]),
-    )
-    tracer_3d = SimpleNamespace(
-        r_edges=r_edges,
-        theta_edges=theta_edges,
-        phi_edges=phi_edges_3d,
-    )
-
-    ir0 = 4
-    r0 = r_centers[ir0]
-    phi0 = phi_centers_3d[0]
-    center0 = np.array([[r0 * np.cos(phi0), r0 * np.sin(phi0), 0.0]], dtype=np.float64)
+    tracer_2d = SimpleNamespace(r_edges=r_edges, theta_edges=theta_edges, phi_edges=np.array([0.0, 2.0 * np.pi]))
+    tracer_3d = SimpleNamespace(r_edges=r_edges, theta_edges=theta_edges, phi_edges=phi_edges_3d)
+    ir0, phi0 = 4, phi_centers_3d[0]
+    idx0 = np.array([[ir0, 0, 0]], dtype=np.int64)
+    center0 = np.array([[r_centers[ir0] * np.cos(phi0), r_centers[ir0] * np.sin(phi0), 0.0]], dtype=np.float64)
     dirs = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.6, 0.8, 0.0],
-            [-0.5, 0.7, 0.2],
-            [-0.8, -0.5, 0.0],
-        ],
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.8, 0.0], [-0.5, 0.7, 0.2], [-0.8, -0.5, 0.0]],
         dtype=np.float64,
     )
 
-    cols_2d = compute_velocity_coherent_columns_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_2d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center0,
-        dirs=dirs,
-        density_over_width=np.ones((r_centers.size, 1, 1)),
-        velocity_xyz=v_2d,
-        a_line=a_val,
-    )
-    cols_3d = compute_velocity_coherent_columns_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_3d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center0,
-        dirs=dirs,
-        density_over_width=np.ones((r_centers.size, 1, nphi_3d)),
-        velocity_xyz=v_3d,
-        a_line=np.broadcast_to(a_val, (r_centers.size, 1, nphi_3d)).copy(),
-    )
-    np.testing.assert_allclose(cols_2d, cols_3d, rtol=0.05)
+    def _run(tracer, vel, nphi_val, centers_in, dirs_in):
+        a_arr = np.broadcast_to(a_val, (r_centers.size, 1, nphi_val)).copy()
+        common = dict(mesh=sph_mesh, tracer=tracer, candidate_idx=idx0, cell_centers=centers_in, dirs=dirs_in, velocity_xyz=vel, a_line=a_arr)
+        cols = compute_velocity_coherent_columns_healpix(**common, density_over_width=np.ones((r_centers.size, 1, nphi_val)))
+        beta = compute_escape_probabilities_healpix(**common, alpha0_stack=np.full((r_centers.size, 1, nphi_val, 2), 2.0))
+        return cols, beta
 
-    beta_2d = compute_escape_probabilities_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_2d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center0,
-        dirs=dirs,
-        alpha0_stack=np.full((r_centers.size, 1, 1, 2), 2.0),
-        velocity_xyz=v_2d,
-        a_line=a_val,
-    )
-    beta_3d = compute_escape_probabilities_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_3d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center0,
-        dirs=dirs,
-        alpha0_stack=np.full((r_centers.size, 1, nphi_3d, 2), 2.0),
-        velocity_xyz=v_3d,
-        a_line=np.broadcast_to(a_val, (r_centers.size, 1, nphi_3d)).copy(),
-    )
+    cols_2d, beta_2d = _run(tracer_2d, v_2d, 1, center0, dirs)
+    cols_3d, beta_3d = _run(tracer_3d, v_3d, nphi_3d, center0, dirs)
+    np.testing.assert_allclose(cols_2d, cols_3d, rtol=0.05)
     np.testing.assert_allclose(beta_2d, beta_3d, rtol=0.05)
 
-    # Azimuthal rotation invariance of the 2D axisymmetric kernel.
-    angle = 1.1
-    c_rot, s_rot = np.cos(angle), np.sin(angle)
+    c_rot, s_rot = np.cos(1.1), np.sin(1.1)
     rot_z = np.array([[c_rot, -s_rot, 0.0], [s_rot, c_rot, 0.0], [0.0, 0.0, 1.0]])
-    center_rot = center0 @ rot_z.T
-    dirs_rot = dirs @ rot_z.T
-    cols_rot = compute_velocity_coherent_columns_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_2d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center_rot,
-        dirs=dirs_rot,
-        density_over_width=np.ones((r_centers.size, 1, 1)),
-        velocity_xyz=v_2d,
-        a_line=a_val,
-    )
-    beta_rot = compute_escape_probabilities_healpix(
-        mesh=sph_mesh,
-        tracer=tracer_2d,
-        candidate_idx=np.array([[ir0, 0, 0]], dtype=np.int64),
-        cell_centers=center_rot,
-        dirs=dirs_rot,
-        alpha0_stack=np.full((r_centers.size, 1, 1, 2), 2.0),
-        velocity_xyz=v_2d,
-        a_line=a_val,
-    )
+    cols_rot, beta_rot = _run(tracer_2d, v_2d, 1, center0 @ rot_z.T, dirs @ rot_z.T)
     np.testing.assert_allclose(cols_rot, cols_2d, rtol=1.0e-11)
     np.testing.assert_allclose(beta_rot, beta_2d, rtol=1.0e-11)

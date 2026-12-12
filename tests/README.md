@@ -25,18 +25,20 @@ tests/
   README.md
   conftest.py
   test_public_api.py
+  test_raytracing.py
+  test_visualization.py
   chemistry/
   model/
   radmc3d/
   reference/
-  visualization/
 ```
 
 - `conftest.py` (and `chemistry/conftest.py`, `radmc3d/conftest.py`): shared fixtures for tiny synthetic meshes/models, GOW17 batch/RHS kwargs, and binary RADMC-3D test files.
-- `chemistry/`: GOW17, shielding rays, Visser tables, UV weights, and chemistry behavior tests.
+- `test_raytracing.py`: Cartesian and spherical HEALPix DDA ray geometry and starward column tests.
+- `test_visualization.py`: composable Pint/Matplotlib extraction, scale, plot, and FITS visualization tests.
+- `chemistry/`: GOW17, shielding, Visser tables, UV weights, and chemistry cache/behavior tests.
 - `model/`: model object, field, mesh, dust, kinematics, and mask behavior tests.
 - `radmc3d/`: RADMC-3D writer/reader, UV product, dust, radiation, and line-transfer tests.
-- `visualization/`: composable Pint/Matplotlib extraction, scale, plot, and FITS visualization tests.
 - `reference/`: machine-readable data consumed by pytest.
 
 Reusable production code belongs in `src/diskbridge/` and may have direct
@@ -56,7 +58,7 @@ Good examples:
 - `test_uv_products.py`
 - `chemistry/test_shielding.py`
 - `model/test_masks.py`
-- `radmc3d/test_external_radiation.py`
+- `radmc3d/test_radiation_sources.py`
 
 Avoid long names that encode implementation details or previous fixes. If the suite grows, prefer subsystem folders over repeated prefixes in every filename.
 

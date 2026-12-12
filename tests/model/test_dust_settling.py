@@ -13,20 +13,27 @@ from scipy.integrate import quad
 from diskbridge import DustOpacity
 from diskbridge._units import Quantity, units
 from diskbridge.model.core import Model, SubModel
-from diskbridge.model.dust import Dust, stokes_number
+from diskbridge.model.dust import Dust, DustDistribution, stokes_number
+from diskbridge.model.dust_transport import apply_radial_dust_transport
 from diskbridge.model.field import Field
 from diskbridge.model.mesh import Axis, Mesh
 
 
 def _settled_model(
     *, radial_edges=(10.0, 20.0), theta_offsets=(-0.2, 0.0, 0.2),
-    phi_edges=(0.0, 2.0 * np.pi), gas_height_au=1.0,
+    theta_edges=None, phi_edges=(0.0, 2.0 * np.pi), gas_height_au=1.0,
     gas_density=1.0e-14, grain_edges_um=(90.0, 110.0), nbin=1, weight=None,
+    disk_axis=None,
 ):
     model = Model()
+    resolved_theta = (
+        np.asarray(theta_edges, dtype=float)
+        if theta_edges is not None
+        else np.pi / 2.0 + np.asarray(theta_offsets, dtype=float)
+    )
     model.mesh = Mesh.spherical(
         r=Axis(edges=Quantity(radial_edges, "au")),
-        theta=Axis(edges=Quantity(np.pi / 2.0 + np.asarray(theta_offsets), "rad")),
+        theta=Axis(edges=Quantity(resolved_theta, "rad")),
         phi=Axis(edges=Quantity(phi_edges, "rad")),
     )
     model.coord_system = model.mesh.coord_system
@@ -50,13 +57,15 @@ def _settled_model(
         mean_molecular_weight=2.35,
         opacity=DustOpacity("mix_2species_60silicates_40carbons"),
     )
-    if weight is None:
+    if weight is None and disk_axis is None:
         model.dust.set_distribution(**options)
     else:
+        weight_arr = np.ones(shape) if weight is None else np.broadcast_to(weight, shape)
+        attrs = {"disk_axis_cartesian": disk_axis} if disk_axis is not None else {}
         model.gas_register(
             "dust_weight", Field(
-                "dust_weight", Quantity(np.broadcast_to(weight, shape), "dimensionless"),
-                model.mesh.axis_names(),
+                "dust_weight", Quantity(weight_arr, "dimensionless"),
+                model.mesh.axis_names(), attrs=attrs,
             ),
         )
         model.dust.add_component_from_mask("dust_weight", **options)
@@ -258,91 +267,25 @@ def test_epstein_stokes_number_matches_midplane_surface_density_identity():
         assert st.to("dimensionless").magnitude == pytest.approx(expected, rel=1.0e-12, abs=0.0)
 
 
-def _tilted_spherical_model(
-    *,
-    radial_edges=(10.0, 20.0),
-    ntheta=8,
-    nphi=6,
-    gas_height_au=1.0,
-    gas_density=1.0e-14,
-    disk_axis=None,
-    gas_temperature_k=None,
-):
-    model = Model()
-    model.mesh = Mesh.spherical(
-        r=Axis(edges=Quantity(radial_edges, "au")),
-        theta=Axis(edges=Quantity(np.linspace(0.0, np.pi, ntheta + 1), "rad")),
-        phi=Axis(edges=Quantity(np.linspace(0.0, 2.0 * np.pi, nphi + 1), "rad")),
-    )
-    model.coord_system = model.mesh.coord_system
-    model.variables["mstar"] = Quantity(1.0, "solar_mass")
-    model.gas = SubModel(model)
-    model.dust = Dust(model)
-    shape = model.mesh.shape
-    radius = model.mesh.centers("r")
-    if gas_temperature_k is None:
-        omega = (units("newtonian_constant_of_gravitation") * model.variables["mstar"] / radius**3) ** 0.5
-        sound_speed = Quantity(gas_height_au, "au") * omega
-        temperature = (2.35 * units("m_H") * sound_speed**2 / units("k_B")).to("K")
-        temp_arr = np.broadcast_to(temperature.magnitude[:, None, None], shape)
-    else:
-        temp_arr = np.broadcast_to(gas_temperature_k, shape)
-
-    rho_arr = np.broadcast_to(gas_density, shape)
-    for name, data, unit in (
-        ("density", rho_arr, "g/cm^3"),
-        ("temperature", temp_arr, "K"),
-    ):
-        model.gas_register(name, Field(name, Quantity(data, unit), model.mesh.axis_names()))
-
-    attrs = {"disk_axis_cartesian": disk_axis} if disk_axis is not None else {}
-    model.gas_register(
-        "dust_weight",
-        Field(
-            "dust_weight",
-            Quantity(np.ones(shape), "dimensionless"),
-            model.mesh.axis_names(),
-            attrs=attrs,
-        ),
-    )
-    model.dust.add_component_from_mask(
-        "dust_weight",
-        amin=Quantity(90.0, "um"),
-        amax=Quantity(110.0, "um"),
-        nbin=1,
-        power_index=3.0,
-        dust_to_gas_ratio=0.01,
-        mode="settling",
-        alpha=0.01,
-        delta=0.01,
-        mean_molecular_weight=2.35,
-        opacity=DustOpacity("mix_2species_60silicates_40carbons"),
-    )
-    return model
-
-
 @pytest.mark.parametrize(("gas_height_au", "gas_density"), [(1.0, 1.0e-18), (0.002, 1.0e-22)])
 def test_tilted_settling_preserves_full_shell_mass_across_tilt_angles(gas_height_au, gas_density):
     """Total mass on a full spherical shell is invariant under arbitrary disk-axis tilts."""
-    ref_model = _tilted_spherical_model(
+    full_sphere = dict(
+        theta_edges=np.linspace(0.0, np.pi, 9),
+        phi_edges=np.linspace(0.0, 2.0 * np.pi, 7),
         gas_height_au=gas_height_au,
         gas_density=gas_density,
-        disk_axis=(0.0, 0.0, 1.0),
     )
+    ref_model = _settled_model(**full_sphere, disk_axis=(0.0, 0.0, 1.0))
     ref_mass = float(
         np.sum(ref_model.dust["bin_0"]["density"].data.to("g/cm^3").magnitude * _spherical_volume(ref_model))
     )
     assert ref_mass > 0.0
 
     for tilt_deg, az_deg in ((23.0, 37.0), (60.0, 115.0), (90.0, 22.0)):
-        t_rad = np.radians(tilt_deg)
-        a_rad = np.radians(az_deg)
+        t_rad, a_rad = np.radians(tilt_deg), np.radians(az_deg)
         axis = (float(np.sin(t_rad) * np.cos(a_rad)), float(np.sin(t_rad) * np.sin(a_rad)), float(np.cos(t_rad)))
-        tilted = _tilted_spherical_model(
-            gas_height_au=gas_height_au,
-            gas_density=gas_density,
-            disk_axis=axis,
-        )
+        tilted = _settled_model(**full_sphere, disk_axis=axis)
         tilted_mass = float(
             np.sum(tilted.dust["bin_0"]["density"].data.to("g/cm^3").magnitude * _spherical_volume(tilted))
         )
@@ -353,25 +296,22 @@ def test_tilted_settling_peaks_on_tilted_midplane_and_respects_axis_sign():
     """Settled dust tracks the tilted midplane, ignores axis sign, and rejects invalid axes."""
     tilt_rad = np.radians(25.0)
     axis = (float(np.sin(tilt_rad)), 0.0, float(np.cos(tilt_rad)))
-    ntheta = 37  # odd -> theta center at pi/2 and midplanes resolved closely
-    nphi = 16
-    r_edges = (10.0, 12.0)
-
-    probe = _tilted_spherical_model(radial_edges=r_edges, ntheta=ntheta, nphi=nphi, disk_axis=axis)
+    ntheta, nphi = 37, 16
+    grid = dict(
+        radial_edges=(10.0, 12.0),
+        theta_edges=np.linspace(0.0, np.pi, ntheta + 1),
+        phi_edges=np.linspace(0.0, 2.0 * np.pi, nphi + 1),
+        gas_height_au=0.5,
+    )
+    probe = _settled_model(**grid, disk_axis=axis)
     theta = probe.mesh.centers("theta").to("radian").magnitude[None, :, None]
     phi = probe.mesh.centers("phi").to("radian").magnitude[None, None, :]
     r_cm = probe.mesh.centers("r").to("cm").magnitude[:, None, None]
     z_disk = r_cm * (np.sin(theta) * np.cos(phi) * axis[0] + np.cos(theta) * axis[2])
-    h_gas_cm = Quantity(0.5, "au").to("cm").magnitude
-    gas_3d = 1.0e-14 * np.exp(-0.5 * (z_disk / h_gas_cm) ** 2)
+    gas_3d = 1.0e-14 * np.exp(-0.5 * (z_disk / Quantity(0.5, "au").to("cm").magnitude) ** 2)
 
-    tilted = _tilted_spherical_model(
-        radial_edges=r_edges, ntheta=ntheta, nphi=nphi, gas_density=gas_3d, gas_height_au=0.5, disk_axis=axis
-    )
+    tilted = _settled_model(**grid, gas_density=gas_3d, disk_axis=axis)
     rho_tilted = tilted.dust["bin_0"]["density"].data.to("g/cm^3").magnitude[0]
-
-    # At phi = 0 (ip = 0), midplane z_disk = 0 lies at theta = pi/2 + 25 deg > pi/2.
-    # At phi = pi (ip = nphi // 2), midplane z_disk = 0 lies at theta = pi/2 - 25 deg < pi/2.
     theta_centers = tilted.mesh.centers("theta").to("radian").magnitude
     it_eq = int(np.argmin(np.abs(theta_centers - 0.5 * np.pi)))
     it_plus = int(np.argmin(np.abs(theta_centers - (0.5 * np.pi + tilt_rad))))
@@ -381,18 +321,60 @@ def test_tilted_settling_peaks_on_tilted_midplane_and_respects_axis_sign():
     assert rho_tilted[it_plus, 0] > 5.0 * rho_tilted[it_eq, 0]
     assert rho_tilted[it_minus, nphi // 2] > 5.0 * rho_tilted[it_eq, nphi // 2]
 
-    # Flipping disk_axis_cartesian to -axis leaves settled densities unchanged.
-    flipped = _tilted_spherical_model(
-        radial_edges=r_edges,
-        ntheta=ntheta,
-        nphi=nphi,
-        gas_density=gas_3d,
-        gas_height_au=0.5,
-        disk_axis=(-axis[0], -axis[1], -axis[2]),
+    flipped = _settled_model(**grid, gas_density=gas_3d, disk_axis=(-axis[0], -axis[1], -axis[2]))
+    np.testing.assert_allclose(
+        flipped.dust["bin_0"]["density"].data.to("g/cm^3").magnitude[0], rho_tilted, rtol=1.0e-12, atol=0.0
     )
-    rho_flipped = flipped.dust["bin_0"]["density"].data.to("g/cm^3").magnitude[0]
-    np.testing.assert_allclose(rho_flipped, rho_tilted, rtol=1.0e-12, atol=0.0)
-
-    bad = _tilted_spherical_model(radial_edges=r_edges, disk_axis=(0.0, 0.0, 0.0))
     with pytest.raises(ValueError, match="disk_axis_cartesian"):
-        _ = bad.dust["bin_0"]["density"]
+        _ = _settled_model(**grid, disk_axis=(0.0, 0.0, 0.0)).dust["bin_0"]["density"]
+
+
+def test_settling_and_transport_respect_uppercase_mstar_and_mass_scale(make_spherical_model):
+    """Dust settling and radial transport resolve MSTAR and model.mass_scale."""
+    def _build(*, use_uppercase: bool, mass_scale: float = 1.0):
+        m = make_spherical_model(
+            r_edges_au=[10.0, 20.0, 30.0],
+            theta_edges_rad=np.pi / 2.0 + np.array([-0.2, 0.0, 0.2]),
+            phi_edges_rad=[0.0, np.pi, 2.0 * np.pi],
+            with_dust=True,
+        )
+        axes, shape = m.mesh.axis_names(), m.mesh.shape
+        rho = Quantity(np.full(shape, 1.0e-13), "g/cm^3")
+        temp = Quantity(np.full(shape, 80.0), "K")
+        pres = (rho * units("k_B") * temp / (2.35 * units("m_H"))).to("dyn/cm^2")
+        for name, data in (("density", rho), ("temperature", temp), ("pressure", pres)):
+            m.gas_register(name, Field(name, data, axes))
+        m.gas_register(
+            "disk_weight",
+            Field(
+                "disk_weight",
+                Quantity(np.ones(shape), "dimensionless"),
+                axes,
+                attrs={"disk_axis_cartesian": (0.0, 0.0, 1.0), "weight_m0": 0.5, "weight_floor": 1.0e-4},
+            ),
+        )
+        m.mass_scale = mass_scale
+        if use_uppercase:
+            m.variables["MSTAR"] = Quantity(2.0, "solar_mass")
+        elif mass_scale == 1.0:
+            m.variables["mstar"] = Quantity(2.0, "solar_mass")
+        m.dust.add_component_from_mask(
+            "disk_weight", mode="settling", amin=Quantity(90.0, "um"), amax=Quantity(110.0, "um"),
+            nbin=1, dust_to_gas_ratio=0.01, alpha=0.01, mean_molecular_weight=2.35,
+        )
+        return m
+
+    m_lower = _build(use_uppercase=False)
+    m_upper = _build(use_uppercase=True)
+    m_scaled = _build(use_uppercase=False, mass_scale=2.0)
+
+    for variant in (m_upper, m_scaled):
+        np.testing.assert_allclose(
+            variant.dust["bin_0"]["density"].data.to("g/cm^3").magnitude,
+            m_lower.dust["bin_0"]["density"].data.to("g/cm^3").magnitude,
+            rtol=1.0e-12,
+        )
+    r_lower = apply_radial_dust_transport(m_lower, Quantity(1_000.0, "yr"), smoothing_bins=1)
+    for variant in (m_upper, m_scaled):
+        r_var = apply_radial_dust_transport(variant, Quantity(1_000.0, "yr"), smoothing_bins=1)
+        np.testing.assert_allclose(r_var.bins[0].stokes, r_lower.bins[0].stokes, rtol=1.0e-12)

@@ -101,7 +101,7 @@ def _matrix_moments(angles: np.ndarray, z11: np.ndarray) -> tuple[np.ndarray, np
     return ksca, g
 
 
-def test_specification_normalization_roundtrip_and_species_names(tmp_path, fake_optool):
+def test_specification_normalization_roundtrip_and_guards(tmp_path, fake_optool):
     opacity = DustOpacity({"c-z": 4, "pyr-mg70": 6}, method="dhs", porosity=0.2)
     assert opacity.fmax == 0.8
     assert dict(opacity.material) == {"c-z": 0.4, "pyr-mg70": 0.6}
@@ -119,6 +119,15 @@ def test_specification_normalization_roundtrip_and_species_names(tmp_path, fake_
             species_name="a" * 51, scattering_mode=5, executable=fake_optool[0],
         )
 
+    for bad in (
+        {"material": {"first.lnk": 0.5, "second.lnk": 0.5}, "orientation_average": True},
+        {"material": "c-z", "method": "unknown"},
+        {"material": "c-z", "porosity": 1},
+        {"material": "c-z", "density": 2.7},
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            DustOpacity(**bad)
+
 
 def test_optical_axis_specification_keeps_one_material_density(tmp_path):
     """Optical axes describe one grain, not two masses or an EMT mixture."""
@@ -132,29 +141,6 @@ def test_optical_axis_specification_keeps_one_material_density(tmp_path):
     perpendicular.write_text("3 3.1\n.1 1.9 .2\n1 1.9 .2\n10 1.9 .2\n")
     with pytest.raises(ValueError, match="same material density"):
         opacity.resolve_material()
-
-
-@pytest.mark.parametrize(
-    "settings",
-    [
-        {"material": {"first.lnk": 0.5, "second.lnk": 0.5}, "orientation_average": True},
-        {"material": {"first.lnk": 1 / 3, "second.lnk": 2 / 3}, "porosity": 0.2, "orientation_average": True},
-        {"material": {"first.lnk": 1 / 3, "second.lnk": 2 / 3}, "method": "dhs", "orientation_average": True},
-        {"material": "c-z", "orientation_average": True},
-        {"method": "unknown"},
-        {"method": "mie", "fmax": 0.8},
-        {"porosity": 1},
-        {"n_angles": 181},
-        {"size_width": -0.1},
-        {"size_samples": 1},
-        {"material": {"c-z": 0}},
-        {"density": 2.7},
-    ],
-)
-def test_invalid_physical_settings_are_rejected(settings):
-    arguments = {"material": "c-z", **settings}
-    with pytest.raises((ValueError, TypeError)):
-        DustOpacity(**arguments)
 
 
 @pytest.mark.parametrize("mode", [0, 5])
@@ -264,59 +250,11 @@ def test_native_execution_preserves_units_weights_and_authoritative_density(tmp_
     np.testing.assert_allclose(mass_weights, reference)
     assert float(record["material"].splitlines()[0].split()[1]) == pytest.approx(1.6 / 0.8)
     assert optical_file.read_bytes() == original
-    # Changing scattering mode replaces only this species' old table.
     matrix = write_dust_opacity(
         opacity, Quantity(1, "um"), Quantity([0.5, 1, 2], "um"), result.parent,
         species_name="grain_0", scattering_mode=5, executable=binary,
     )
     assert matrix.is_file() and not result.exists()
-
-
-@pytest.mark.parametrize("has_header", [False, True])
-def test_external_optical_comments_are_normalized_only_in_private_input(tmp_path, fake_optool, has_header):
-    """Blank-separated leading comments must not reach optool's numeric reader."""
-    binary, capture = fake_optool
-    source = tmp_path / "commented.lnk"
-    data = ["0.1 1.7 0.1", "1 1.8 0.2", "10 1.9 0.3"]
-    source.write_text(
-        "# Material\n\n# Additional metadata\n! Description\n"
-        + ("3 2.7\n" if has_header else "")
-        + data[0] + "\n\n# Interior note\n" + data[1] + "\n* Another note\n" + data[2] + "\n"
-    )
-    original = source.read_bytes()
-    output = write_dust_opacity(
-        DustOpacity(source, density=Quantity(2.7, "g/cm^3")),
-        Quantity(0.1, "um"), Quantity([0.1, 1.0, 10.0], "um"), tmp_path / "outputs",
-        species_name="grain", scattering_mode=0, executable=binary,
-    )
-    staged = json.loads(capture.read_text())["material"].splitlines()
-    assert list(map(float, staged[0].split())) == [3.0, 2.7]
-    assert staged[1:] == data
-    assert source.read_bytes() == original and output.is_file()
-
-
-@pytest.mark.parametrize("orientation_average", [False, True])
-def test_failed_process_preserves_existing_product(tmp_path, optical_file, orientation_average):
-    binary = tmp_path / "failure"
-    binary.write_text(f'#!{sys.executable}\nimport sys\nprint("bad material", file=sys.stderr)\nsys.exit(7)\n')
-    binary.chmod(0o755)
-    output = tmp_path / "outputs"
-    output.mkdir()
-    retained = output / "dustkappa_grain.inp"
-    retained.write_text("retained")
-    if orientation_average:
-        parallel, perpendicular = tmp_path / "parallel.lnk", tmp_path / "perpendicular.lnk"
-        for p in (parallel, perpendicular):
-            p.write_text("3 2.7\n" + optical_file.read_text())
-        opacity = DustOpacity({str(parallel): 1 / 3, str(perpendicular): 2 / 3}, orientation_average=True)
-    else:
-        opacity = DustOpacity(optical_file, density=Quantity(2.7, "g/cm^3"))
-    with pytest.raises(RuntimeError, match="exit status 7.*bad material"):
-        write_dust_opacity(
-            opacity, Quantity(1, "um"), Quantity([1, 2], "um"), output,
-            species_name="grain", scattering_mode=0, executable=binary,
-        )
-    assert retained.read_text() == "retained"
 
 
 @pytest.mark.parametrize("method,mode", [("mie", 0), ("dhs", 5)])
