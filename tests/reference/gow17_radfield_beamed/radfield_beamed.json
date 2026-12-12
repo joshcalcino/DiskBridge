@@ -1,0 +1,70 @@
+{
+  "cases": [
+    {
+      "input": {
+        "G0_boundary": 6.0,
+        "NCO_cm2": 0.0,
+        "NC_cm2": 0.0,
+        "NH2_cm2": 0.0,
+        "NH_cm2": 0.0,
+        "Zd": 1.0,
+        "bH2_cm_s": 100000.0,
+        "is_dust": true,
+        "isfs_C": false,
+        "isfs_CO": true,
+        "isfs_H2": true
+      },
+      "name": "unattenuated",
+      "output": {
+        "GISRF": 3.0,
+        "GPE": 3.0,
+        "Gph": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "fs_CO": 1.0,
+        "fs_H2": 1.0
+      }
+    },
+    {
+      "input": {
+        "G0_boundary": 6.0,
+        "NCO_cm2": 1000000000000000.0,
+        "NC_cm2": 1e+17,
+        "NH2_cm2": 1e+20,
+        "NH_cm2": 1.87e+21,
+        "Zd": 1.0,
+        "bH2_cm_s": 100000.0,
+        "is_dust": true,
+        "isfs_C": false,
+        "isfs_CO": true,
+        "isfs_H2": true
+      },
+      "name": "av1_molecular_shielding",
+      "output": {
+        "GISRF": 1.711914420882961,
+        "GPE": 0.4623709854453943,
+        "Gph": [
+          0.06985122112469103,
+          0.3600948855343702,
+          0.009540681233951206,
+          0.20984466523396605,
+          2.4560263785894782e-06,
+          0.1351476071806734,
+          0.2206036312891713
+        ],
+        "fs_CO": 0.154,
+        "fs_H2": 5.351341991753871e-05
+      }
+    }
+  ],
+  "format": "%.17e",
+  "generator": "tools/reference_generators/generate_gow17_radfield_reference.py",
+  "note": "Reference values from the original other_codes/pdr RadField::Beamed path. RadField stores G0_boundary/2 after slab dust attenuation and then applies CO/H2 self-shielding.",
+  "source": "other_codes/pdr/radfield.cpp RadField::Beamed with other_codes/pdr/shielding.cpp"
+}

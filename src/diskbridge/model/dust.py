@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, Optional, List, Literal, Union
 import numpy as np
+from numba import njit, prange
 from scipy.special import erfcx
 
 from diskbridge._units import Quantity, units
@@ -310,6 +311,384 @@ def _spherical_gaussian_log_average(
         averaged = np.logaddexp(log_positive, log_negative) - log_volume[:, None]
         result[index][:, valid] = np.minimum(averaged, 0.0)
     return result
+
+
+@njit(cache=True, inline="always")
+def _logaddexp_scalar(a: float, b: float) -> float:
+    """Stable scalar ``log(exp(a) + exp(b))``."""
+    if a == -np.inf:
+        return b
+    if b == -np.inf:
+        return a
+    if a < b:
+        a, b = b, a
+    return a + np.log1p(np.exp(b - a))
+
+
+@njit(cache=True, inline="always")
+def _sort_unique_pts(pts: np.ndarray, n: int, tol: float) -> int:
+    """Sort ``pts[:n]`` in-place, deduplicating interior points within ``tol``."""
+    orig_hi = pts[1]
+    for i in range(1, n):
+        key = pts[i]
+        j = i - 1
+        while j >= 0 and pts[j] > key:
+            pts[j + 1] = pts[j]
+            j -= 1
+        pts[j + 1] = key
+    if orig_hi < pts[n - 1]:
+        orig_hi = pts[n - 1]
+    keep = 1
+    for i in range(1, n):
+        if pts[i] - pts[keep - 1] > tol:
+            pts[keep] = pts[i]
+            keep += 1
+    if orig_hi - pts[keep - 1] <= tol:
+        pts[keep - 1] = orig_hi
+    else:
+        pts[keep] = orig_hi
+        keep += 1
+    return keep
+
+
+@njit(cache=True, inline="always")
+def _tilted_log_radial_avg(
+    q: float,
+    x: float,
+    nodes16: np.ndarray,
+    weights16: np.ndarray,
+) -> float:
+    """Log radial cell average ``log(3/(1-q^3) * int_q^1 s^2 exp(-x^2 s^2) ds)``."""
+    if x <= 0.0:
+        return 0.0
+    vol = (1.0 - q) * (1.0 + q + q * q) / 3.0
+    if vol <= 0.0:
+        return -((q * x) ** 2)
+    x2 = x * x
+    u0_sq = (q * x) ** 2
+    delta_s2_full = (1.0 - q) * (1.0 + q)
+    if x2 * delta_s2_full > 40.0:
+        delta_s2 = 40.0 / x2
+        ds = delta_s2 / (np.sqrt(q * q + delta_s2) + q)
+    else:
+        ds = 1.0 - q
+    if ds <= 0.0:
+        return -u0_sq
+    acc = 0.0
+    for m in range(16):
+        t = ds * nodes16[m]
+        s = q + t
+        acc += weights16[m] * s * s * np.exp(-x2 * t * (2.0 * q + t))
+    if acc <= 0.0:
+        return -np.inf
+    return -u0_sq + np.log(ds * acc / vol)
+
+
+@njit(cache=True)
+def _tilted_log_theta_integral(
+    q: float,
+    h_over_rhi: float,
+    th_lo: float,
+    th_hi: float,
+    kx: float,
+    ky: float,
+    kz: float,
+    phi: float,
+    nodes16: np.ndarray,
+    weights16: np.ndarray,
+) -> float:
+    """Log polar integral of radial Gaussian average at fixed ``phi``."""
+    kp = kx * np.cos(phi) + ky * np.sin(phi)
+    amp = np.hypot(kp, kz)
+    if amp <= 1.0e-15:
+        cos_diff = 2.0 * np.sin(0.5 * (th_hi - th_lo)) * np.sin(0.5 * (th_hi + th_lo))
+        return np.log(cos_diff) if cos_diff > 0.0 else -np.inf
+
+    inv_rt2_h = 1.0 / (np.sqrt(2.0) * h_over_rhi)
+    q_eff = q if q > 0.25 else 0.25
+    h_eff = h_over_rhi / q_eff
+    h_eff2_80 = 80.0 * h_eff * h_eff
+
+    pts = np.empty(16, dtype=np.float64)
+    pts[0] = th_lo
+    pts[1] = th_hi
+    n_pts = 2
+    n_zeros = 0
+
+    psi = np.arctan2(kp, kz)
+    d_zero = np.sqrt(h_eff2_80) / amp
+    for s_idx in range(4):
+        shift = (-1.5 + float(s_idx)) * np.pi
+        z = psi + shift
+        if th_lo < z and z < th_hi:
+            n_zeros += 1
+            pts[n_pts] = z
+            n_pts += 1
+            if z - d_zero > th_lo:
+                pts[n_pts] = z - d_zero
+                n_pts += 1
+            if z + d_zero < th_hi:
+                pts[n_pts] = z + d_zero
+                n_pts += 1
+
+    if n_zeros == 0:
+        mu_lo = abs(kp * np.sin(th_lo) + kz * np.cos(th_lo))
+        mu_hi = abs(kp * np.sin(th_hi) + kz * np.cos(th_hi))
+        if mu_lo <= mu_hi:
+            d_edge = h_eff2_80 / (amp * (np.sqrt(mu_lo * mu_lo + h_eff2_80) + mu_lo))
+            if th_lo + d_edge < th_hi:
+                pts[n_pts] = th_lo + d_edge
+                n_pts += 1
+        else:
+            d_edge = h_eff2_80 / (amp * (np.sqrt(mu_hi * mu_hi + h_eff2_80) + mu_hi))
+            if th_hi - d_edge > th_lo:
+                pts[n_pts] = th_hi - d_edge
+                n_pts += 1
+
+    n_pts = _sort_unique_pts(pts, n_pts, 1.0e-13 * (1.0 + abs(th_hi)))
+    log_total = -np.inf
+    for idx in range(n_pts - 1):
+        a = pts[idx]
+        b = pts[idx + 1]
+        span = b - a
+        if span <= 0.0:
+            continue
+        s_acc = 0.0
+        lmax = -np.inf
+        for m in range(16):
+            th = a + span * nodes16[m]
+            s_th = np.sin(th)
+            if s_th <= 0.0:
+                continue
+            mu = abs(kp * s_th + kz * np.cos(th))
+            lr = _tilted_log_radial_avg(q, mu * inv_rt2_h, nodes16, weights16)
+            lv = np.log(weights16[m] * span * s_th) + lr
+            if lv > lmax:
+                if lmax > -np.inf:
+                    s_acc = s_acc * np.exp(lmax - lv) + 1.0
+                else:
+                    s_acc = 1.0
+                lmax = lv
+            elif lv > -np.inf:
+                s_acc += np.exp(lv - lmax)
+        if lmax > -np.inf and s_acc > 0.0:
+            log_total = _logaddexp_scalar(log_total, lmax + np.log(s_acc))
+    return log_total
+
+
+@njit(parallel=True, cache=True)
+def _spherical_gaussian_log_average_tilted_kernel(
+    radial_edges_cm: np.ndarray,
+    theta_edges_rad: np.ndarray,
+    phi_edges_rad: np.ndarray,
+    scale_height_cm: np.ndarray,
+    kx: float,
+    ky: float,
+    kz: float,
+    nodes8: np.ndarray,
+    weights8: np.ndarray,
+    nodes16: np.ndarray,
+    weights16: np.ndarray,
+) -> np.ndarray:
+    """Compute log spherical-cell volume averages of ``exp(-(r . k_hat)^2 / (2 H^2))``."""
+    nr, nt, nphi = scale_height_cm.shape
+    out = np.full((nr, nt, nphi), -np.inf, dtype=np.float64)
+    k_rho = np.hypot(kx, ky)
+    phi_k = np.arctan2(ky, kx)
+    two_pi = 2.0 * np.pi
+    total_cells = nr * nt * nphi
+
+    for flat in prange(total_cells):
+        ir = flat // (nt * nphi)
+        rem = flat - ir * (nt * nphi)
+        it = rem // nphi
+        ip = rem - it * nphi
+
+        h_cm = scale_height_cm[ir, it, ip]
+        if not np.isfinite(h_cm) or h_cm <= 0.0:
+            continue
+
+        rlo = radial_edges_cm[ir]
+        rhi = radial_edges_cm[ir + 1]
+        th_lo = theta_edges_rad[it]
+        th_hi = theta_edges_rad[it + 1]
+        phi_lo = phi_edges_rad[ip]
+        phi_hi = phi_edges_rad[ip + 1]
+
+        q = rlo / rhi
+        h = h_cm / rhi
+        cos_diff = 2.0 * np.sin(0.5 * (th_hi - th_lo)) * np.sin(0.5 * (th_hi + th_lo))
+        dphi_cell = phi_hi - phi_lo
+        if cos_diff <= 0.0 or dphi_cell <= 0.0:
+            continue
+
+        if k_rho <= 1.0e-15:
+            lt = _tilted_log_theta_integral(
+                q, h, th_lo, th_hi, kx, ky, kz, phi_lo, nodes16, weights16
+            )
+            val = lt - np.log(cos_diff)
+            out[ir, it, ip] = val if val <= 0.0 else 0.0
+            continue
+
+        pts = np.empty(160, dtype=np.float64)
+        pts[0] = phi_lo
+        pts[1] = phi_hi
+        n_bpts = 2
+
+        for edge_idx in range(2):
+            th_e = th_lo if edge_idx == 0 else th_hi
+            s_e = np.sin(th_e)
+            if s_e > 1.0e-15:
+                c_val = -kz * np.cos(th_e) / (s_e * k_rho)
+                if -1.0 <= c_val and c_val <= 1.0:
+                    ang = np.arccos(c_val)
+                    for sign_idx in range(2):
+                        cand = phi_k + (ang if sign_idx == 0 else -ang)
+                        kw = int(np.floor((phi_lo - cand) / two_pi))
+                        for m in range(3):
+                            p = cand + float(kw + m) * two_pi
+                            if phi_lo < p and p < phi_hi and n_bpts < 16:
+                                pts[n_bpts] = p
+                                n_bpts += 1
+
+        for ext_idx in range(4):
+            cand = phi_k + 0.5 * np.pi * float(ext_idx - 1)
+            kw = int(np.floor((phi_lo - cand) / two_pi))
+            for m in range(3):
+                p = cand + float(kw + m) * two_pi
+                if phi_lo < p and p < phi_hi and n_bpts < 16:
+                    pts[n_bpts] = p
+                    n_bpts += 1
+
+        n_pts = n_bpts
+        q_eff = q if q > 0.25 else 0.25
+        h_eff = h / q_eff
+        if th_lo <= 0.5 * np.pi and 0.5 * np.pi <= th_hi:
+            s_max = 1.0
+        else:
+            s_max = max(np.sin(th_lo), np.sin(th_hi), 1.0e-6)
+        d_phi_narrow = 8.5 * h_eff / (k_rho * s_max)
+        if d_phi_narrow > 0.0:
+            for idx in range(2, n_bpts):
+                p = pts[idx]
+                scale = d_phi_narrow
+                for _oct in range(10):
+                    if scale >= dphi_cell or n_pts >= 158:
+                        break
+                    if p - scale > phi_lo:
+                        pts[n_pts] = p - scale
+                        n_pts += 1
+                    if p + scale < phi_hi:
+                        pts[n_pts] = p + scale
+                        n_pts += 1
+                    scale *= 8.0
+
+        n_pts = _sort_unique_pts(pts, n_pts, 1.0e-13 * (1.0 + abs(phi_hi)))
+        log_total = -np.inf
+        for idx in range(n_pts - 1):
+            a = pts[idx]
+            b = pts[idx + 1]
+            span = b - a
+            if span <= 0.0:
+                continue
+            use8 = span * k_rho * s_max <= 2.0 * h_eff
+            n_nodes = 8 if use8 else 16
+            nodes = nodes8 if use8 else nodes16
+            weights = weights8 if use8 else weights16
+            s_acc = 0.0
+            lmax = -np.inf
+            for m in range(n_nodes):
+                phi = a + span * nodes[m]
+                lt = _tilted_log_theta_integral(
+                    q, h, th_lo, th_hi, kx, ky, kz, phi, nodes16, weights16
+                )
+                lv = np.log(weights[m] * span) + lt
+                if lv > lmax:
+                    if lmax > -np.inf:
+                        s_acc = s_acc * np.exp(lmax - lv) + 1.0
+                    else:
+                        s_acc = 1.0
+                    lmax = lv
+                elif lv > -np.inf:
+                    s_acc += np.exp(lv - lmax)
+            if lmax > -np.inf and s_acc > 0.0:
+                log_total = _logaddexp_scalar(log_total, lmax + np.log(s_acc))
+
+        val = log_total - np.log(cos_diff) - np.log(dphi_cell)
+        out[ir, it, ip] = val if val <= 0.0 else 0.0
+    return out
+
+
+def _spherical_gaussian_log_average_tilted(
+    radial_edges_cm: np.ndarray,
+    theta_edges_rad: np.ndarray,
+    phi_edges_rad: np.ndarray,
+    scale_height_cm: np.ndarray,
+    disk_axis: np.ndarray,
+) -> np.ndarray:
+    """Return log spherical-cell volume averages about ``disk_axis``."""
+    radial = np.asarray(radial_edges_cm, dtype=np.float64)
+    theta = np.asarray(theta_edges_rad, dtype=np.float64)
+    phi = np.asarray(phi_edges_rad, dtype=np.float64)
+    heights = np.asarray(scale_height_cm, dtype=np.float64)
+    axis = np.asarray(disk_axis, dtype=np.float64)
+    if (
+        radial.ndim != 1 or radial.size < 2
+        or np.any(~np.isfinite(radial)) or np.any(radial < 0.0)
+        or np.any(np.diff(radial) <= 0.0)
+    ):
+        raise ValueError("radial edges must be finite, increasing and nonnegative")
+    if (
+        theta.ndim != 1 or theta.size < 2
+        or np.any(~np.isfinite(theta)) or np.any(np.diff(theta) <= 0.0)
+        or theta[0] < 0.0 or theta[-1] > np.pi
+    ):
+        raise ValueError("theta edges must increase within [0, pi]")
+    if (
+        phi.ndim != 1 or phi.size < 2
+        or np.any(~np.isfinite(phi)) or np.any(np.diff(phi) <= 0.0)
+    ):
+        raise ValueError("phi edges must be finite and strictly increasing")
+    expected_shape = (radial.size - 1, theta.size - 1, phi.size - 1)
+    if heights.shape != expected_shape:
+        raise ValueError(
+            f"scale heights must have shape {expected_shape}, got {heights.shape}"
+        )
+    return _spherical_gaussian_log_average_tilted_kernel(
+        np.ascontiguousarray(radial, dtype=np.float64),
+        np.ascontiguousarray(theta, dtype=np.float64),
+        np.ascontiguousarray(phi, dtype=np.float64),
+        np.ascontiguousarray(heights, dtype=np.float64),
+        float(axis[0]),
+        float(axis[1]),
+        float(axis[2]),
+        _GAUSS_NODES,
+        _GAUSS_WEIGHTS,
+        _WIDE_GAUSS_NODES,
+        _WIDE_GAUSS_WEIGHTS,
+    )
+
+
+def _component_disk_axis(component: DustComponent) -> Optional[np.ndarray]:
+    """Return canonicalized tilted ``disk_axis_cartesian`` or ``None`` if aligned."""
+    if component.mask is None:
+        return None
+    attrs = getattr(component.mask, "attrs", None) or {}
+    raw_axis = attrs.get("disk_axis_cartesian")
+    if raw_axis is None:
+        return None
+    axis = np.asarray(raw_axis, dtype=float)
+    norm = float(np.linalg.norm(axis))
+    if axis.shape != (3,) or np.any(~np.isfinite(axis)) or norm <= 0.0:
+        raise ValueError("disk_axis_cartesian must contain three finite nonzero values")
+    axis = axis / norm
+    if axis[2] < 0.0 or (
+        axis[2] == 0.0 and (axis[1] < 0.0 or (axis[1] == 0.0 and axis[0] < 0.0))
+    ):
+        axis = -axis
+    if np.hypot(axis[0], axis[1]) <= 1.0e-7:
+        return None
+    return axis
 
 
 def _current_params():
@@ -1342,18 +1721,152 @@ class Dust(SubModel):
             Logarithm of the dimensionless Gaussian volume average, on native
             spherical cells in ``(r, theta, phi)`` order.
         """
-        prefactor, dust_height = self._settling_column_properties(
-            component, local_bin_idx, gas_density,
+        disk_axis = _component_disk_axis(component)
+        if disk_axis is None:
+            prefactor, dust_height = self._settling_column_properties(
+                component, local_bin_idx, gas_density,
+            )
+            log_average = _spherical_gaussian_log_average(
+                self.parent.mesh.edges("r").to("cm").magnitude,
+                self.parent.mesh.edges("theta").to("radian").magnitude,
+                dust_height.to("cm").magnitude,
+            )
+            return Quantity(
+                np.broadcast_to(prefactor.to("g/cm^3").magnitude[:, None, :], log_average.shape),
+                "g/cm^3",
+            ), log_average
+
+        prefactor, dust_height = self._settling_tilted_properties(
+            component, local_bin_idx, gas_density, disk_axis,
         )
-        log_average = _spherical_gaussian_log_average(
+        log_average = _spherical_gaussian_log_average_tilted(
             self.parent.mesh.edges("r").to("cm").magnitude,
             self.parent.mesh.edges("theta").to("radian").magnitude,
+            self.parent.mesh.edges("phi").to("radian").magnitude,
             dust_height.to("cm").magnitude,
+            disk_axis,
         )
-        return Quantity(
-            np.broadcast_to(prefactor.to("g/cm^3").magnitude[:, None, :], log_average.shape),
-            "g/cm^3",
-        ), log_average
+        return prefactor.to("g/cm^3"), log_average
+
+    def _resolve_stellar_mass(self) -> Quantity:
+        """Resolve stellar mass from model variables or ``mass_scale``."""
+        variables = getattr(self.parent, "variables", {}) or {}
+        if "mstar" in variables:
+            m_star = variables["mstar"]
+        elif "MSTAR" in variables:
+            m_star = variables["MSTAR"]
+        else:
+            m_star = float(getattr(self.parent, "mass_scale", 1.0)) * units("solar_mass")
+        if not hasattr(m_star, "to"):
+            m_star = float(m_star) * units("solar_mass")
+        return m_star
+
+    def _settling_gas_fields(self) -> tuple[Optional[Quantity], Optional[Quantity]]:
+        """Validate and return native gas temperature and pressure fields."""
+        has_temperature = "temperature" in self.parent.gas
+        has_pressure = "pressure" in self.parent.gas
+        if not has_temperature and not has_pressure:
+            raise ValueError("Settling mode requires temperature or pressure field")
+        gas_temp = self.parent.gas["temperature"].data if has_temperature else None
+        gas_pressure = self.parent.gas["pressure"].data if has_pressure else None
+        return gas_temp, gas_pressure
+
+    def _settling_from_midplane_gas(
+        self,
+        component: DustComponent,
+        local_bin_idx: int,
+        rho_g0: Quantity,
+        T0: Optional[Quantity],
+        P0: Optional[Quantity],
+        omega_k: Quantity,
+        r_units,
+    ) -> tuple[Quantity, Quantity]:
+        """Compute settled grain prefactor and scale height from midplane gas."""
+        grain_size = component.distribution.bin_centers[local_bin_idx]
+        mass_fraction = component.distribution.mass_fractions[local_bin_idx]
+        mu = component.mean_molecular_weight
+        if T0 is None:
+            T0 = (mu * m_H / k_B) * (P0 / rho_g0)
+        c_s0 = np.sqrt(k_B * T0 / (mu * m_H))
+        H_g0 = (c_s0 / omega_k).to(r_units)
+        St0 = stokes_number(
+            grain_size=grain_size,
+            gas_density=rho_g0,
+            gas_temperature=T0,
+            keplerian_freq=omega_k,
+            grain_density=component.grain_density,
+            mean_molecular_weight=mu,
+        )
+        delta = component.delta
+        H_d0 = H_g0 * np.sqrt(delta / (St0 + delta))
+        dust_to_gas_local = component.dust_to_gas_ratio * mass_fraction
+        with np.errstate(divide="ignore", invalid="ignore"):
+            prefactor = rho_g0 * dust_to_gas_local * (H_g0 / H_d0)
+        return prefactor, H_d0
+
+    def _settling_tilted_properties(
+        self,
+        component: DustComponent,
+        local_bin_idx: int,
+        gas_density: Field,
+        disk_axis: np.ndarray,
+    ) -> tuple[Quantity, Quantity]:
+        """Return grain midplane density and scale height on ``(nr, ntheta, nphi)`` for a tilted disk."""
+        mesh = self.parent.mesh
+        gas_temp, gas_pressure = self._settling_gas_fields()
+        theta = mesh.centers("theta").to("radian").magnitude
+        phi = mesh.centers("phi").to("radian").magnitude
+        sin_t = np.sin(theta)[:, None]
+        cos_t = np.cos(theta)[:, None]
+        cos_p = np.cos(phi)[None, :]
+        sin_p = np.sin(phi)[None, :]
+        r_hat = np.empty((theta.size, phi.size, 3), dtype=float)
+        r_hat[..., 0] = sin_t * cos_p
+        r_hat[..., 1] = sin_t * sin_p
+        r_hat[..., 2] = cos_t
+
+        dot = (
+            r_hat[..., 0] * disk_axis[0]
+            + r_hat[..., 1] * disk_axis[1]
+            + r_hat[..., 2] * disk_axis[2]
+        )
+        u_perp = r_hat - dot[..., None] * disk_axis[None, None, :]
+        norm_perp = np.linalg.norm(u_perp, axis=-1)
+        ref = (
+            np.array([0.0, 0.0, 1.0])
+            if abs(float(disk_axis[2])) < 0.9
+            else np.array([1.0, 0.0, 0.0])
+        )
+        e1 = np.cross(disk_axis, ref)
+        e1 /= np.linalg.norm(e1)
+        valid_perp = norm_perp > 1.0e-12
+        m_hat = np.where(
+            valid_perp[..., None],
+            u_perp / np.maximum(norm_perp, 1.0e-30)[..., None],
+            e1[None, None, :],
+        )
+
+        th_mid = np.arccos(np.clip(m_hat[..., 2], -1.0, 1.0))
+        ph_mid = np.arctan2(m_hat[..., 1], m_hat[..., 0])
+        theta_mid_idx = np.argmin(np.abs(theta[:, None, None] - th_mid[None, :, :]), axis=0)
+        if phi.size == 1:
+            phi_mid_idx = np.zeros_like(theta_mid_idx)
+        else:
+            dphi = np.arctan2(
+                np.sin(phi[:, None, None] - ph_mid[None, :, :]),
+                np.cos(phi[:, None, None] - ph_mid[None, :, :]),
+            )
+            phi_mid_idx = np.argmin(np.abs(dphi), axis=0)
+
+        rho_g0 = gas_density.data[:, theta_mid_idx, phi_mid_idx]
+        T0 = gas_temp[:, theta_mid_idx, phi_mid_idx] if gas_temp is not None else None
+        P0 = gas_pressure[:, theta_mid_idx, phi_mid_idx] if gas_pressure is not None else None
+
+        r = mesh.centers("r")
+        omega_k = keplerian_frequency(r, self._resolve_stellar_mass())[:, None, None]
+        return self._settling_from_midplane_gas(
+            component, local_bin_idx, rho_g0, T0, P0, omega_k, r.units,
+        )
 
     def _settling_column_properties(
         self, component: DustComponent, local_bin_idx: int, gas_density: Field,
@@ -1365,77 +1878,29 @@ class Dust(SubModel):
         profile before its integration over cells.
         """
         mesh = self.parent.mesh
-        grain_size = component.distribution.bin_centers[local_bin_idx]
-        mass_fraction = component.distribution.mass_fractions[local_bin_idx]
-        
-        has_temperature = 'temperature' in self.parent.gas
-        has_pressure = 'pressure' in self.parent.gas
-        if not has_temperature and not has_pressure:
-            raise ValueError("Settling mode requires temperature or pressure field")
-        gas_temp = self.parent.gas['temperature'].data if has_temperature else None
-        gas_pressure = self.parent.gas['pressure'].data if has_pressure else None
-        
+        gas_temp, gas_pressure = self._settling_gas_fields()
+
         logger.debug(
             f"Computing dust settling directly in spherical coordinates for "
             f"component {component.component_index} bin {local_bin_idx} (mass-conserving)"
         )
-        
+
         # Midplane properties are constant through each native theta column.
-        theta = mesh.centers('theta')
-        
+        theta = mesh.centers("theta")
+
         # Find midplane index (theta closest to pi/2)
-        theta_mid_idx = np.argmin(np.abs(theta.to("radian") - np.pi/2))
-        
+        theta_mid_idx = np.argmin(np.abs(theta.to("radian") - np.pi / 2.0))
+
         # Get midplane properties
         rho_g0 = gas_density.data[:, theta_mid_idx, :]
         T0 = gas_temp[:, theta_mid_idx, :] if gas_temp is not None else None
         P0 = gas_pressure[:, theta_mid_idx, :] if gas_pressure is not None else None
 
-        mu = component.mean_molecular_weight
-        if T0 is None:
-            T0 = (mu * m_H / k_B) * (P0 / rho_g0)
-        
-        # Get stellar mass
-        variables = getattr(self.parent, "variables", {}) or {}
-        if "mstar" in variables:
-            M_star = variables["mstar"]
-        elif "MSTAR" in variables:
-            M_star = variables["MSTAR"]
-        else:
-            M_star = float(getattr(self.parent, "mass_scale", 1.0)) * units("solar_mass")
-        if not hasattr(M_star, "to"):
-            M_star = float(M_star) * units("solar_mass")
-        
-        # Compute Keplerian frequency at r
-        r = self.parent.mesh.centers('r')
-        Omega_K_1d = keplerian_frequency(r, M_star)
-        Omega_K = Omega_K_1d[:, None]
-        
-        # Sound speed at midplane
-        c_s0 = np.sqrt(k_B * T0 / (mu * m_H))
-        
-        # Gas scale height at midplane: H_g = c_s / Omega_K
-        # Convert to same units as r for consistent length units
-        H_g0 = (c_s0 / Omega_K).to(r.units)
-        
-        # Stokes number at midplane
-        St0 = stokes_number(
-            grain_size=grain_size,
-            gas_density=rho_g0,
-            gas_temperature=T0,
-            keplerian_freq=Omega_K,
-            grain_density=component.grain_density,
-            mean_molecular_weight=mu,
+        r = mesh.centers("r")
+        omega_k = keplerian_frequency(r, self._resolve_stellar_mass())[:, None]
+        return self._settling_from_midplane_gas(
+            component, local_bin_idx, rho_g0, T0, P0, omega_k, r.units,
         )
-        
-        # Dust scale height from midplane Stokes number
-        delta = component.delta
-        H_d0 = H_g0 * np.sqrt(delta / (St0 + delta))
-        
-        dust_to_gas_local = component.dust_to_gas_ratio * mass_fraction
-        with np.errstate(divide="ignore", invalid="ignore"):
-            prefactor = rho_g0 * dust_to_gas_local * (H_g0 / H_d0)
-        return prefactor, H_d0
         
     def _get_total_dust_density(self) -> Field:
         """Get total dust density summed over all size bins.

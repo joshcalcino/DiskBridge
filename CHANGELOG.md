@@ -206,6 +206,14 @@ This file is release-facing. Detailed implementation plans and progress logs liv
 
 ### Fixed
 
+- 2D axisymmetric spherical non-LTE escape-probability and velocity-coherent
+  column kernels (`diskbridge.radmc3d.line_transfer.escape_healpix`) now rotate
+  `(vx, vy)` azimuthally along each ray segment when `nphi == 1`, preserving
+  azimuthal Doppler decoupling in circular Keplerian motion.
+- Settling dust density (`diskbridge.model.dust`) now honors tilted-disk
+  component masks carrying `disk_axis_cartesian`, sampling midplane gas along
+  `z_disk = r . k_hat = 0` and integrating `exp(-z_disk^2 / (2 H_d^2))` over
+  spherical cell volumes.
 - `compute_escape_probabilities_healpix` in `diskbridge.radmc3d.line_transfer`
   now evaluates `_beta_of_tau(2.0 * tau_ray)` on each one-sided ray's
   line-center optical depth so constant velocity gradients recover the full

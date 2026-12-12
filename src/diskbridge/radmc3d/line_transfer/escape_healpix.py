@@ -145,6 +145,89 @@ def _doppler_overlap(dv: float, a_line: float) -> float:
     return np.exp(-arg_sq)
 
 
+@njit(cache=True, inline="always")
+def _rotate_velocity_xy(
+    vx_c: float,
+    vy_c: float,
+    x: float,
+    y: float,
+    cos_phi_c: float,
+    sin_phi_c: float,
+) -> tuple[float, float]:
+    """Rotate 2D axisymmetric cell-center ``(vx, vy)`` to ``atan2(y, x)``."""
+    rho = np.sqrt(x * x + y * y)
+    if rho <= 0.0:
+        return vx_c, vy_c
+    cos_p = x / rho
+    sin_p = y / rho
+    cos_d = cos_p * cos_phi_c + sin_p * sin_phi_c
+    sin_d = sin_p * cos_phi_c - cos_p * sin_phi_c
+    return vx_c * cos_d - vy_c * sin_d, vx_c * sin_d + vy_c * cos_d
+
+
+@njit(cache=True, inline="always")
+def _axisymmetric_segment_weight(
+    x: float,
+    y: float,
+    ux: float,
+    uy: float,
+    uz: float,
+    ds: float,
+    vx_c: float,
+    vy_c: float,
+    vz_c: float,
+    v0x: float,
+    v0y: float,
+    v0z: float,
+    a_loc: float,
+    cos_phi_c: float,
+    sin_phi_c: float,
+) -> float:
+    """Integrate ``ds * overlap`` along an axisymmetric step with azimuthal velocity rotation."""
+    if a_loc <= 0.0:
+        return 0.0
+    x1 = x + ux * ds
+    y1 = y + uy * ds
+    if x * x + y * y <= 0.0 or x1 * x1 + y1 * y1 <= 0.0:
+        dphi = 0.0
+    else:
+        dphi = abs(np.arctan2(x * y1 - y * x1, x * x1 + y * y1))
+    n_sub = int(np.ceil(dphi / 0.03))
+    if n_sub < 1:
+        n_sub = 1
+    elif n_sub > 32:
+        n_sub = 32
+    sub_ds = ds / float(n_sub)
+    gl_u = (
+        0.06943184420297371,
+        0.33000947820757187,
+        0.6699905217924281,
+        0.9305681557970263,
+    )
+    gl_w = (
+        0.17392742256872692,
+        0.32607257743127310,
+        0.32607257743127310,
+        0.17392742256872692,
+    )
+    weight = 0.0
+    for j in range(n_sub):
+        t0 = float(j) * sub_ds
+        for m in range(4):
+            t_q = t0 + gl_u[m] * sub_ds
+            vx, vy = _rotate_velocity_xy(
+                vx_c,
+                vy_c,
+                x + ux * t_q,
+                y + uy * t_q,
+                cos_phi_c,
+                sin_phi_c,
+            )
+            dv = (vx - v0x) * ux + (vy - v0y) * uy + (vz_c - v0z) * uz
+            weight += (gl_w[m] * sub_ds) * _doppler_overlap(dv, a_loc)
+    return weight
+
+
 @njit(parallel=True, cache=True, fastmath=False)
 def _integrate_velocity_coherent_cartesian(
     candidate_idx: np.ndarray,        # (Ncand, 3) int64 (ix, iy, iz)
@@ -382,6 +465,10 @@ def _integrate_velocity_coherent_spherical(
     rmax = r_edges[-1]
     has_lower_theta_exterior = theta_edges[0] > 0.0
     has_upper_theta_exterior = theta_edges[-1] < np.pi
+    axisymmetric_2d = (nphi == 1) and (abs((phi_edges[1] - phi_edges[0]) - 2.0 * np.pi) <= 1.0e-6)
+    phi_c = 0.5 * (phi_edges[0] + phi_edges[1])
+    cos_phi_c = np.cos(phi_c)
+    sin_phi_c = np.sin(phi_c)
     inv_npix = 1.0 / float(n_dirs)
 
     for c in prange(n_cand):
@@ -392,6 +479,15 @@ def _integrate_velocity_coherent_spherical(
         v0x = velocity_xyz[ir0, it0, ip0, 0]
         v0y = velocity_xyz[ir0, it0, ip0, 1]
         v0z = velocity_xyz[ir0, it0, ip0, 2]
+        if axisymmetric_2d:
+            v0x, v0y = _rotate_velocity_xy(
+                v0x,
+                v0y,
+                cell_centers[c, 0],
+                cell_centers[c, 1],
+                cos_phi_c,
+                sin_phi_c,
+            )
 
         tau = np.zeros(nlin, dtype=np.float64)
         beta_sum = np.zeros(nlin, dtype=np.float64)
@@ -498,14 +594,33 @@ def _integrate_velocity_coherent_spherical(
                     break
 
                 ds = t_min
-                dv = (
-                    (velocity_xyz[ir, it, ip, 0] - v0x) * ux
-                    + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
-                    + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
-                )
-                overlap = _doppler_overlap(dv, a_line[ir, it, ip])
-                if overlap > 0.0:
+                if axisymmetric_2d:
+                    weight = _axisymmetric_segment_weight(
+                        x,
+                        y,
+                        ux,
+                        uy,
+                        uz,
+                        ds,
+                        velocity_xyz[ir, it, ip, 0],
+                        velocity_xyz[ir, it, ip, 1],
+                        velocity_xyz[ir, it, ip, 2],
+                        v0x,
+                        v0y,
+                        v0z,
+                        a_line[ir, it, ip],
+                        cos_phi_c,
+                        sin_phi_c,
+                    )
+                else:
+                    dv = (
+                        (velocity_xyz[ir, it, ip, 0] - v0x) * ux
+                        + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
+                        + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
+                    )
+                    overlap = _doppler_overlap(dv, a_line[ir, it, ip])
                     weight = overlap * ds
+                if weight > 0.0:
                     for m in range(nlin):
                         tau[m] += alpha0_stack[ir, it, ip, m] * weight
 
@@ -613,6 +728,10 @@ def _integrate_velocity_coherent_spherical_columns(
     rmax = r_edges[-1]
     has_lower_theta_exterior = theta_edges[0] > 0.0
     has_upper_theta_exterior = theta_edges[-1] < np.pi
+    axisymmetric_2d = (nphi == 1) and (abs((phi_edges[1] - phi_edges[0]) - 2.0 * np.pi) <= 1.0e-6)
+    phi_c = 0.5 * (phi_edges[0] + phi_edges[1])
+    cos_phi_c = np.cos(phi_c)
+    sin_phi_c = np.sin(phi_c)
 
     # Direction-major ordering distributes the complete set of source-cell
     # path lengths across each worker instead of assigning a radial block of
@@ -646,6 +765,15 @@ def _integrate_velocity_coherent_spherical_columns(
         v0x = velocity_xyz[ir0, it0, ip0, 0]
         v0y = velocity_xyz[ir0, it0, ip0, 1]
         v0z = velocity_xyz[ir0, it0, ip0, 2]
+        if axisymmetric_2d:
+            v0x, v0y = _rotate_velocity_xy(
+                v0x,
+                v0y,
+                x,
+                y,
+                cos_phi_c,
+                sin_phi_c,
+            )
         column = 0.0
 
         for _step in range(max_ray_steps):
@@ -715,14 +843,34 @@ def _integrate_velocity_coherent_spherical_columns(
             if not np.isfinite(t_min) or t_min <= 0.0:
                 break
 
-            dv = (
-                (velocity_xyz[ir, it, ip, 0] - v0x) * ux
-                + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
-                + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
-            )
-            overlap = _doppler_overlap(dv, a_line[ir, it, ip])
-            if overlap > 0.0:
-                column += field[ir, it, ip] * (overlap * t_min)
+            if axisymmetric_2d:
+                weight = _axisymmetric_segment_weight(
+                    x,
+                    y,
+                    ux,
+                    uy,
+                    uz,
+                    t_min,
+                    velocity_xyz[ir, it, ip, 0],
+                    velocity_xyz[ir, it, ip, 1],
+                    velocity_xyz[ir, it, ip, 2],
+                    v0x,
+                    v0y,
+                    v0z,
+                    a_line[ir, it, ip],
+                    cos_phi_c,
+                    sin_phi_c,
+                )
+            else:
+                dv = (
+                    (velocity_xyz[ir, it, ip, 0] - v0x) * ux
+                    + (velocity_xyz[ir, it, ip, 1] - v0y) * uy
+                    + (velocity_xyz[ir, it, ip, 2] - v0z) * uz
+                )
+                overlap = _doppler_overlap(dv, a_line[ir, it, ip])
+                weight = overlap * t_min
+            if weight > 0.0:
+                column += field[ir, it, ip] * weight
 
             x += ux * t_min
             y += uy * t_min
@@ -845,6 +993,10 @@ def compute_velocity_coherent_columns_healpix(
 ) -> np.ndarray:
     """Integrate direction-dependent velocity-coherent columns.
 
+    On 2D axisymmetric spherical meshes (``nphi == 1`` spanning ``2*pi``),
+    cell-center velocities are rotated azimuthally into each ray segment's
+    local frame.
+
     Parameters
     ----------
     mesh : diskbridge.model.mesh.Mesh
@@ -959,7 +1111,9 @@ def compute_escape_probabilities_healpix(
     ``tau_ray`` from the cell center to the boundary, capturing the half-Gaussian
     resonance integral ``0.5 * tau_Sob`` in a uniform velocity gradient, and
     evaluates ``_beta_of_tau(2.0 * tau_ray)`` so that constant velocity
-    gradients recover ``(1 - exp(-tau_Sob)) / tau_Sob``.
+    gradients recover ``(1 - exp(-tau_Sob)) / tau_Sob``. On 2D axisymmetric
+    spherical meshes (``nphi == 1`` spanning ``2*pi``), cell-center velocities
+    are rotated azimuthally into each ray segment's local frame.
 
     Parameters
     ----------
